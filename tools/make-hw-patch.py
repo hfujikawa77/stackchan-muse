@@ -51,9 +51,11 @@ def noise(s):
         '        cJSON_AddItemToObject(pose, "x", int_param("Pan angle in degrees, 60 to 240; 150 is centre."));\n'
         '        cJSON_AddItemToObject(pose, "y", int_param("Tilt angle in degrees, 70 to 90; 90 is the resting position, smaller looks up."));\n'
         '        cJSON_AddItemToObject(pose, "ms", int_param("Time to get there in milliseconds, at least 150; default 600."));\n'
+        '        cJSON_AddItemToObject(pose, "spin", int_param("Full turns of the head instead of a move: 1 is one turn, negative turns the other way, up to 3. x and y are ignored."));\n'
         '        add_command(commands, "stackchan.servo",\n'
         '                    "Move the Stack-chan head. With no x and y it returns to centre. "\n'
-        '                    "Angles outside the safe range are clamped. Returns the angles it moved to.",\n'
+        '                    "Angles outside the safe range are clamped. Returns the angles it moved to. "\n'
+        '                    "Give spin to turn the head full circles instead; it replies at once and comes back to where it was.",\n'
         '                    nullptr, pose);\n'
         '    }\n')
     return sub1(s, '#if CONFIG_HOMEHUB_TUNNEL\n    add_command(commands, "device.discover",',
@@ -101,6 +103,19 @@ static cJSON *stackchan_command(const char *command, cJSON *params) {
     }
     /* stackchan.servo */
     if (!stackchan_servo_ready()) return command_error("unavailable", "servos are not available");
+    bool spin_ok;
+    int spin = json_int(params, "spin", 0, &spin_ok);
+    if (spin_ok && spin != 0) {   /* a full turn: replies at once, the head comes back on its own */
+        esp_err_t err = stackchan_servo_spin(spin);
+        if (err == ESP_ERR_INVALID_STATE) return command_error("busy", "the head is already turning");
+        if (err != ESP_OK) return command_error("io_error", "spin failed");
+        cJSON *spin_payload = cJSON_CreateObject();
+        cJSON_AddNumberToObject(spin_payload, "spinning", spin < -3 ? -3 : (spin > 3 ? 3 : spin));
+        cJSON *spin_result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(spin_result, "ok", true);
+        cJSON_AddItemToObject(spin_result, "payload", spin_payload);
+        return spin_result;
+    }
     bool x_ok, y_ok, ms_ok;
     int x = json_int(params, "x", STACKCHAN_SERVO_X_CENTER, &x_ok);
     int y = json_int(params, "y", STACKCHAN_SERVO_Y_CENTER, &y_ok);

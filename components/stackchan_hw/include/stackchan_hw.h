@@ -76,6 +76,14 @@ esp_err_t stackchan_servo_center(uint32_t ms);
 esp_err_t stackchan_servo_torque(bool on);
 void stackchan_servo_position(int *x_deg, int *y_deg);   // last commanded
 
+// A full turn of the head: the X servo's wheel mode, like the official firmware's
+// rotate() and the overjoyed turn when the head is stroked. turns is 1..3, negative
+// turns the other way; the head comes back to where it was last sent. Returns at
+// once (the turn takes about 2 s a turn). ESP_ERR_INVALID_STATE while a turn is
+// already running or queued.
+esp_err_t stackchan_servo_spin(int turns);
+bool stackchan_servo_spinning(void);   // a turn is running or queued
+
 // Speech animation (#10): muse_audio_write() calls this with the 0..1 level of each chunk
 // it plays. While speaking, the LEDs follow the level and the head sways; on by default.
 void stackchan_hw_audio_level(float level);
@@ -84,6 +92,7 @@ void stackchan_hw_set_speech_anim(bool on);
 // Serial console test commands, without the Muse app:
 //   >ledfx=NAME[,SPEED[,R,G,B[,R2,G2,B2]]]   >ledpreset=NAME   >uifx=0|1
 //   >led=R,G,B   >servo=X,Y[,MS]   >servo=center   >servo=off (torque off)   >servo=on   >anim=0|1
+//   >spin=N   turn the head N times (negative the other way)
 // Returns true if the line was one of these.
 bool stackchan_hw_console_command(const char *line);
 

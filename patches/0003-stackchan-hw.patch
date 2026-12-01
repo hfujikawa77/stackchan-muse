@@ -26,7 +26,7 @@ diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
  static void add_command(cJSON *commands, const char *name,
                          const char *description,
                          cJSON *required, cJSON *optional) {
-@@ -1524,6 +1531,31 @@
+@@ -1524,6 +1531,33 @@
                  " Also returns structured capabilities: board, devices and WASM API discovery."
  #endif
                  , nullptr, nullptr);
@@ -50,9 +50,11 @@ diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
 +        cJSON_AddItemToObject(pose, "x", int_param("Pan angle in degrees, 60 to 240; 150 is centre."));
 +        cJSON_AddItemToObject(pose, "y", int_param("Tilt angle in degrees, 70 to 90; 90 is the resting position, smaller looks up."));
 +        cJSON_AddItemToObject(pose, "ms", int_param("Time to get there in milliseconds, at least 150; default 600."));
++        cJSON_AddItemToObject(pose, "spin", int_param("Full turns of the head instead of a move: 1 is one turn, negative turns the other way, up to 3. x and y are ignored."));
 +        add_command(commands, "stackchan.servo",
 +                    "Move the Stack-chan head. With no x and y it returns to centre. "
-+                    "Angles outside the safe range are clamped. Returns the angles it moved to.",
++                    "Angles outside the safe range are clamped. Returns the angles it moved to. "
++                    "Give spin to turn the head full circles instead; it replies at once and comes back to where it was.",
 +                    nullptr, pose);
 +    }
  #if CONFIG_HOMEHUB_TUNNEL
@@ -80,7 +82,7 @@ diff --git a/esp32/main/app.c b/esp32/main/app.c
  #define WIFI_REJOIN_MS          12000   // straight to the cached access point, then the probe
  #define MAX_SCAN_RESULTS        25
  #define TOKEN_BUF_BYTES         2048
-@@ -2142,6 +2145,71 @@
+@@ -2142,6 +2145,84 @@
  }
  #endif
  
@@ -125,6 +127,19 @@ diff --git a/esp32/main/app.c b/esp32/main/app.c
 +    }
 +    /* stackchan.servo */
 +    if (!stackchan_servo_ready()) return command_error("unavailable", "servos are not available");
++    bool spin_ok;
++    int spin = json_int(params, "spin", 0, &spin_ok);
++    if (spin_ok && spin != 0) {   /* a full turn: replies at once, the head comes back on its own */
++        esp_err_t err = stackchan_servo_spin(spin);
++        if (err == ESP_ERR_INVALID_STATE) return command_error("busy", "the head is already turning");
++        if (err != ESP_OK) return command_error("io_error", "spin failed");
++        cJSON *spin_payload = cJSON_CreateObject();
++        cJSON_AddNumberToObject(spin_payload, "spinning", spin < -3 ? -3 : (spin > 3 ? 3 : spin));
++        cJSON *spin_result = cJSON_CreateObject();
++        cJSON_AddBoolToObject(spin_result, "ok", true);
++        cJSON_AddItemToObject(spin_result, "payload", spin_payload);
++        return spin_result;
++    }
 +    bool x_ok, y_ok, ms_ok;
 +    int x = json_int(params, "x", STACKCHAN_SERVO_X_CENTER, &x_ok);
 +    int y = json_int(params, "y", STACKCHAN_SERVO_Y_CENTER, &y_ok);
@@ -152,7 +167,7 @@ diff --git a/esp32/main/app.c b/esp32/main/app.c
  static cJSON *on_ws_command(
      const char *command, cJSON *params, const char *request_id,
      noise_ctrl_session_generation_t session_generation) {
-@@ -2150,6 +2218,9 @@
+@@ -2150,6 +2231,9 @@
          return ble_commands_handle(command, params, request_id, session_generation);
      }
  #endif
@@ -162,7 +177,7 @@ diff --git a/esp32/main/app.c b/esp32/main/app.c
      if (strcmp(command, "device.list_vms") == 0) {
          return list_vms_command();
      }
-@@ -3183,6 +3254,7 @@
+@@ -3183,6 +3267,7 @@
  #if CONFIG_HOMEHUB_VOICE
      voice_init();
  #endif

@@ -464,6 +464,8 @@ static void (*volatile s_pet_cb)(void);   // the face's happy reaction (muse_sta
 #define SPIN_MS             2000
 static volatile int s_fake_strokes;   // >stroke=N: as if stroked N times
 static volatile bool s_overjoyed;     // joy at the full-turn level, or turning: for the screen
+static volatile int s_spin_req;       // turns still to start, asked for by stackchan_servo_spin() / >spin=N (sign = direction)
+static volatile bool s_spin_active;   // a turn is running, either kind: a second stackchan_servo_spin() is refused
 
 typedef enum { G_NONE, G_PRESS, G_RELEASE, G_SWIPE_FWD, G_SWIPE_BACK } gesture_t;
 
@@ -707,6 +709,7 @@ static void hw_task(void *arg) {
     float joy = 0;
     bool spinning = false, spun = false;
     uint32_t spin_end = 0, wag_until = 0, wag_next = 0;
+    int spin_home_x = STACKCHAN_SERVO_X_CENTER;   // where the running turn comes back to
     int wag_dir = 1;
     bool wag_vertical = false;   // now and then the wag is a nod
     bool happy = false, wait_restore = false;
@@ -777,6 +780,8 @@ static void hw_task(void *arg) {
                         // Overjoyed: a full turn of the head, once per happy spell.
                         spun = true;
                         spinning = true;
+                        s_spin_active = true;
+                        spin_home_x = pet_x;
                         spin_end = now + SPIN_MS;
                         wag_until = 0;
                         spin_x(true, SPIN_SPEED);
@@ -823,9 +828,25 @@ static void hw_task(void *arg) {
         joy -= JOY_COOL_PER_S * ANIM_TICK_MS / 1000.0f;
         if (joy < 0) joy = 0;
         s_overjoyed = happy && (spinning || joy >= JOY_SPIN);
+        // A turn asked for from outside (the Muse command, >spin): the same start and
+        // finish as the overjoyed turn, but it comes back to where the head was last
+        // sent, not to the pet pose.
+        if (s_spin_req != 0 && !spinning && s_servo_ready) {
+            int turns = s_spin_req;
+            s_spin_req = 0;
+            int home_y;
+            stackchan_servo_position(&spin_home_x, &home_y);
+            spinning = true;
+            s_spin_active = true;
+            spin_end = now + (uint32_t)(turns < 0 ? -turns : turns) * SPIN_MS;
+            wag_until = 0;
+            spin_x(true, turns < 0 ? -SPIN_SPEED : SPIN_SPEED);
+            ESP_LOGI(TAG, "head: spin x%d (command)", turns);
+        }
         if (spinning && (int32_t)(now - spin_end) >= 0) {
             spin_x(false, 0);
             spinning = false;
+            s_spin_active = false;
             // The angle limits are in the servo's EEPROM: let the switch back land before
             // talking to it. The turn rarely ends exactly round, and the last 60 deg of a turn
             // are outside what the servo can measure, so the read may fail; and a single move
@@ -838,7 +859,7 @@ static void hw_task(void *arg) {
                 if (!found) vTaskDelay(pdMS_TO_TICKS(50));
             }
             s_resend_ticks = 1000 / ANIM_TICK_MS;
-            spring_aim(&s_spx, (float)pet_x, 800);
+            spring_aim(&s_spx, (float)spin_home_x, 800);
             ESP_LOGI(TAG, "head: spin done");
         }
         if (!spinning && happy && (int32_t)(now - wag_until) < 0 && (int32_t)(now - wag_next) >= 0) {
@@ -1196,6 +1217,18 @@ esp_err_t stackchan_servo_center(uint32_t ms) {
     return stackchan_servo_move(STACKCHAN_SERVO_X_CENTER, STACKCHAN_SERVO_Y_CENTER, ms);
 }
 
+esp_err_t stackchan_servo_spin(int turns) {
+    if (!s_servo_ready) return ESP_ERR_INVALID_STATE;
+    if (turns == 0) return ESP_ERR_INVALID_ARG;
+    if (s_spin_active || s_spin_req != 0) return ESP_ERR_INVALID_STATE;   // a turn is already on
+    s_spin_req = clampi(turns, -3, 3);
+    return ESP_OK;
+}
+
+bool stackchan_servo_spinning(void) {
+    return s_spin_active || s_spin_req != 0;
+}
+
 esp_err_t stackchan_servo_torque(bool on) {
     if (!s_servo_ready) return ESP_ERR_INVALID_STATE;
     uint8_t v = on ? 1 : 0;
@@ -1290,6 +1323,10 @@ bool stackchan_hw_console_command(const char *line) {
         a = atoi(line + 7);
         s_fake_strokes = a < 1 ? 1 : (a > 10 ? 10 : a);
         printf("@stroke %d\n", s_fake_strokes);
+    } else if (!strncmp(line, "spin=", 5)) {   // >spin=N  turn the head N times (negative the other way)
+        a = atoi(line + 5);
+        esp_err_t err = stackchan_servo_spin(a);
+        printf("@spin %d %s\n", a, err == ESP_OK ? "ok" : esp_err_to_name(err));
     } else if (!strncmp(line, "pet=", 4)) {
         s_pet_on = line[4] == '1';
         printf("@pet %s\n", s_pet_on ? "on" : "off");
