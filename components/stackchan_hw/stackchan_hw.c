@@ -468,8 +468,8 @@ static void (*volatile s_pet_cb)(void);   // the face's happy reaction (muse_sta
 #define WAG_DEG             8
 #define WAG_NOD_DEG         10      // a vertical wag (nod) looks up this much
 #define WAG_NOD_ONE_IN      4       // about one wag in four is a nod
-#define SPIN_SPEED          500     // as HermesLLM: 500 for 2 s is about one turn
-#define SPIN_MS             2000
+#define SPIN_SPEED          1000    // measured on this head: 500 turns only ~90 deg in 2 s (friction), 1000 is about 2.6 turns in 2 s
+#define SPIN_MS             770     // one turn at SPIN_SPEED
 static volatile int s_fake_strokes;   // >stroke=N: as if stroked N times
 static volatile bool s_overjoyed;     // joy at the full-turn level, or turning: for the screen
 static volatile int s_spin_req;       // turns still to start, asked for by stackchan_servo_spin() / >spin=N (sign = direction)
