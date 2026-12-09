@@ -1356,7 +1356,7 @@ bool stackchan_hw_console_command(const char *line) {
         esp_err_t err = stackchan_servo_spin(a);
         printf("@spin %d %s\n", a, err == ESP_OK ? "ok" : esp_err_to_name(err));
     } else if (!strcmp(line, "dtap")) {   // >dtap  as if the head were double-tapped
-        printf("@dtap %s\n", stackchan_tap_talk() ? "queued" : "error (no memory)");
+        printf("@dtap %s\n", stackchan_tap_talk() ? "queued" : "not queued (the last one is still being answered, or no memory)");
     } else if (!strncmp(line, "dtap=", 5)) {   // >dtap=0|1  double tap talk off / on
         s_dtap_on = line[5] == '1';
         printf("@dtap %s\n", s_dtap_on ? "on" : "off");

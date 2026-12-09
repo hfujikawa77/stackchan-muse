@@ -61,6 +61,10 @@ bool stackchan_ask_post(const char *text);
 // sentences from its prepared topics. Change it here and in Muse's instructions together.
 #define STACKCHAN_TAP_MARKER "「なでなで」"
 
+// The Muse session tells when an ask's turn is over (or never started): `spoke` says a reply
+// to it was spoken. Lets the next tap in, and drops a say that came while the reply was spoken.
+void stackchan_ask_end(bool spoke);
+
 // Asks Muse for something to say (an ask starting with the marker). Called on a double tap and by ">dtap".
 bool stackchan_tap_talk(void);
 

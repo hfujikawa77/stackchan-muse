@@ -38,9 +38,11 @@ def chat(s):
     # the turn's flag
     s = sub1(s, "    bool local;              /* stackchan.say: nothing from the chat belongs to it */\n",
              "    bool local;              /* stackchan.say: nothing from the chat belongs to it */\n"
-             "    bool ask;                /* a double tap's ask: no reply in ASK_TIMEOUT_US -> a line of its own */\n")
+             "    bool ask;                /* a double tap's ask: no reply in ASK_TIMEOUT_US -> a line of its own */\n"
+             "    bool ask_spoke;          /* ... and one reply message was spoken: no other speaks for it */\n")
     s = sub1(s, "#define TEXT_REPLY_TIMEOUT_US (5 * 60 * 1000000LL)",
              "#define ASK_TIMEOUT_US (10 * 1000000LL)    /* Stack-chan's ask: chat posted -> first assistant message */\n"
+             "#define ASK_HOLD_US (2 * 1000000LL)        /* ... a reply without 「」 waits this long for one that has */\n"
              "#define TEXT_REPLY_TIMEOUT_US (5 * 60 * 1000000LL)")
     # ask_begin and ask_fallback: after say_begin, before the speech section
     s = sub1(s, "/* ---- Turn: speech ---- */\n",
@@ -61,6 +63,7 @@ static void ask_begin(uint32_t gen, const char *text)
         }
     }
     /* turn_fail told the voice task; the line follows its error. */
+    stackchan_ask_end(false);
     stackchan_say_post(stackchan_fallback_phrase(), nullptr, nullptr);
 }
 
@@ -88,24 +91,52 @@ static void ask_fallback(void)
              "        return;\n"
              "    }\n"
              "    if (!s_turn.nmsgs) {\n        /* Muse says it's still on it")
-    # what is spoken of an ask's reply: the contents of its 「」 only (no 「」: all of it)
+    # An ask is answered by one spoken message: only what is inside 「」 (all of a reply without
+    # any), and once one is spoken no other message of the turn speaks. A reply without 「」 waits
+    # a moment for one that has them (narration in one message, the line in the next).
     s = sub1(s, "        if (s_turn.texts && s_turn.texts[i * TEXT_MAX] && s_turn.mp3 && stackchan_tts_begin(s_turn.texts + i * TEXT_MAX)) {\n",
              "        const char *speech = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;\n"
              "        static char quoted[TEXT_MAX];   /* the start_tts caller is the one session task */\n"
-             "        if (s_turn.ask && speech && stackchan_quoted_speech(speech, quoted, sizeof(quoted))) {\n"
-             "            speech = quoted;   /* the captions keep the whole reply */\n"
+             "        if (s_turn.ask && !s_turn.local && speech) {\n"
+             "            if (s_turn.ask_spoke) {   /* already answered: not twice */\n"
+             "                m.tts = TTS_FINISHED;\n"
+             "                continue;\n"
+             "            }\n"
+             "            if (!strstr(speech, \"\\xE3\\x80\\x8C\")) {   /* no 「 in it */\n"
+             "                bool quoted_elsewhere = false;\n"
+             "                for (int j = 0; j < s_turn.nmsgs && s_turn.texts; j++) {\n"
+             "                    quoted_elsewhere |= j != i && s_turn.msgs[j].len && strstr(s_turn.texts + j * TEXT_MAX, \"\\xE3\\x80\\x8C\");\n"
+             "                }\n"
+             "                if (quoted_elsewhere) {   /* the narration around the line */\n"
+             "                    m.tts = TTS_FINISHED;\n"
+             "                    continue;\n"
+             "                }\n"
+             "                if (now_us() - s_turn.last_content_us < ASK_HOLD_US) {\n"
+             "                    return;   /* a message with 「」 may follow */\n"
+             "                }\n"
+             "            } else if (stackchan_quoted_speech(speech, quoted, sizeof(quoted))) {\n"
+             "                speech = quoted;   /* the captions keep the whole reply */\n"
+             "            }\n"
+             "            s_turn.ask_spoke = true;\n"
              "        }\n"
              "        if (speech && speech[0] && s_turn.mp3 && stackchan_tts_begin(speech)) {\n")
+    # one turn's end: let the next tap in, and tell whether a reply was spoken
+    s = sub1(s, "    turn_reset_streams();\n    s_turn.phase = P_IDLE;\n",
+             "    if (s_turn.ask) {\n        stackchan_ask_end(s_turn.ask_spoke);\n        s_turn.ask = false;\n    }\n"
+             "    turn_reset_streams();\n    s_turn.phase = P_IDLE;\n")
+    # a late reply to an ask is not played afterwards as an incoming one
+    s = sub1(s, "    bool more = !text && s_incoming_used && (s_turn.detached || s_turn.agent_busy);",
+             "    bool more = !text && !s_turn.ask && s_incoming_used && (s_turn.detached || s_turn.agent_busy);")
     # the dispatch
     s = sub1(s, "    case CMD_SAY:\n        if (cmd.gen == s_gen.load()) {\n            say_begin(cmd.gen, cmd.text);\n        }\n        free(cmd.text);\n        break;\n",
              "    case CMD_SAY:\n        if (cmd.gen == s_gen.load()) {\n            say_begin(cmd.gen, cmd.text);\n        }\n        free(cmd.text);\n        break;\n"
-             "    case CMD_ASK:\n        if (cmd.gen == s_gen.load()) {\n            ask_begin(cmd.gen, cmd.text);\n        }\n        free(cmd.text);\n        break;\n")
+             "    case CMD_ASK:\n        if (cmd.gen == s_gen.load()) {\n            ask_begin(cmd.gen, cmd.text);\n        } else {\n            stackchan_ask_end(false);   /* a press came first */\n        }\n        free(cmd.text);\n        break;\n")
     # the voice task's entry point: a say or an ask
     s = sub1(s, "    char *text = stackchan_say_take();\n    if (!text) {\n        return false;\n    }\n",
              "    bool ask = false;\n    char *text = stackchan_say_take_kind(&ask);\n    if (!text) {\n        return false;\n    }\n")
     s = sub1(s, "    cmd_t cmd{ CMD_SAY, gen, text };\n", "    cmd_t cmd{ ask ? CMD_ASK : CMD_SAY, gen, text };\n")
     s = sub1(s, 'ESP_LOGW(TAG, "stackchan.say dropped: session busy");',
-             'ESP_LOGW(TAG, "stackchan.%s dropped: session busy", ask ? "ask" : "say");')
+             'ESP_LOGW(TAG, "stackchan.%s dropped: session busy", ask ? "ask" : "say");\n        if (ask) stackchan_ask_end(false);')
     return s
 
 edit("components/muse/muse_chat_session.cpp", chat)

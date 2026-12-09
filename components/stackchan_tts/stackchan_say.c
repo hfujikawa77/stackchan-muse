@@ -25,6 +25,17 @@ static bool s_ask;             // the text is for Muse (sent as a chat message, 
 static int64_t s_posted_us;
 static void (*s_wake)(void);
 
+// An ask (#12) is answered by one spoken reply, and nothing else may speak for it:
+// - no second ask while one is in flight (queued or being answered), up to ASK_INFLIGHT_US;
+// - a say that comes while it is answered (Muse acting on the same cue with stackchan.say as
+//   well as replying) waits for the ask turn, and is dropped if the reply was spoken, as is one
+//   within SAY_AFTER_ASK_US after it. If no reply was spoken (the fallback line), it is played.
+#define ASK_INFLIGHT_US (60LL * 1000000)
+#define SAY_AFTER_ASK_US (5LL * 1000000)
+static int64_t s_ask_inflight_until_us;   // 0: none
+static int64_t s_ask_start_us;
+static int64_t s_quiet_until_us;          // says before this are dropped
+
 // Bytes of s (at most max) that end on a whole UTF-8 character.
 static size_t whole_utf8(const char *s, size_t n, size_t max) {
     if (n <= max) return n;
@@ -51,17 +62,35 @@ static bool post_text(const char *text, const char *voice, bool ask, size_t *byt
     if (!text || !text[0] || !ensure_lock()) return false;
     if (voice && strlen(voice) >= sizeof s_voice) return false;
     size_t n = strlen(text);
+    if (!ask && esp_timer_get_time() < s_quiet_until_us) {   // the reply to an ask was just spoken
+        ESP_LOGI(TAG, "ignoring a say right after the reply to an ask was spoken (%u bytes)", (unsigned)n);
+        if (bytes) *bytes = n;
+        if (truncated) *truncated = false;
+        return true;
+    }
     size_t keep = whole_utf8(text, n, STACKCHAN_SAY_MAX);
     char *copy = heap_caps_malloc(keep + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!copy) return false;
     memcpy(copy, text, keep);
     copy[keep] = 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!ask && s_text && s_ask) {   // an ask is waiting to start: a say must not replace it
+        xSemaphoreGive(s_lock);
+        free(copy);
+        ESP_LOGI(TAG, "ignoring a say: an ask is waiting to be sent");
+        if (bytes) *bytes = keep;
+        if (truncated) *truncated = keep < n;
+        return true;
+    }
     if (s_text) ESP_LOGI(TAG, "replacing a say not yet played");
     free(s_text);
     s_text = copy;
     strcpy(s_voice, voice ? voice : "");
     s_ask = ask;
+    if (ask) {
+        s_ask_start_us = s_posted_us = esp_timer_get_time();
+        s_ask_inflight_until_us = s_ask_start_us + ASK_INFLIGHT_US;
+    }
     s_posted_us = esp_timer_get_time();
     xSemaphoreGive(s_lock);
     if (bytes) *bytes = keep;
@@ -85,6 +114,10 @@ bool stackchan_ask_post(const char *text) {
 // The message for Muse. It starts with STACKCHAN_TAP_MARKER, which Muse tells a spoken
 // ask by; the rest asks for what to say, in case it doesn't know the marker.
 bool stackchan_tap_talk(void) {
+    if (esp_timer_get_time() < s_ask_inflight_until_us) {
+        ESP_LOGI(TAG, "a tap is still being answered");
+        return false;
+    }
     return stackchan_ask_post(STACKCHAN_TAP_MARKER
                               "頭を2回タップされたよ。先読みしてある話題から1つ選んで、"
                               "そのまま声に出して話せる自然な口語で、1〜2文・80文字くらいで話して。");
@@ -165,6 +198,22 @@ const char *stackchan_fallback_phrase(void) {
     return k_fallback[i];
 }
 
+// The ask is over (its turn ended, or it never started). `spoke`: a reply to it was spoken.
+void stackchan_ask_end(bool spoke) {
+    if (!ensure_lock()) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_ask_inflight_until_us = 0;
+    if (spoke) {
+        s_quiet_until_us = esp_timer_get_time() + SAY_AFTER_ASK_US;
+        if (s_text && !s_ask && s_posted_us >= s_ask_start_us) {   // a say that came while it was answered
+            ESP_LOGI(TAG, "dropping a say queued while the reply to an ask was spoken");
+            free(s_text);
+            s_text = NULL;
+        }
+    }
+    xSemaphoreGive(s_lock);
+}
+
 bool stackchan_say_waiting(void) {
     return s_text != NULL;   // a peek; stackchan_say_take() decides under the lock
 }
@@ -187,6 +236,7 @@ char *stackchan_say_take_kind(bool *ask) {
     xSemaphoreGive(s_lock);
     if (stale) {
         ESP_LOGW(TAG, "dropping a say queued %d s ago", (int)(SAY_STALE_US / 1000000));
+        if (is_ask) s_ask_inflight_until_us = 0;
         free(t);
         return NULL;
     }
