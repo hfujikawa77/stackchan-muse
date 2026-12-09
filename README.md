@@ -8,11 +8,11 @@ Stack-chan (M5Stack CoreS3) を Muse ガジェットとして動かすための�
 - `avatar/muse_pixel.c` ... ｽﾀｯｸﾁｬﾝ風アバターのレンダラ（SDK の `components/muse/avatar/` へコピー。上流側では gitignore 対象）
 - `components/stackchan_hw/` ... サーボ・LED・頭タッチのドライバ（ESP-IDF コンポーネント）
 - `components/stackchan_tts/` ... Google Cloud TTS による読み上げ
-- `patches/` ... SDK への最小パッチ（`0001` 追加 sdkconfig、`0002` Google TTS、`0003` サーボ・LED のコマンド、`0004` `stackchan.say`、`0005` say の声指定）。上流 e8d2c98（2026-11-25）で適用確認。SDK を上げてパッチが当たらなくなったら `tools/make-*-patch.py` で作り直す。古いビルドの sdkconfig が新しい SDK と矛盾したら、`build-muse-m5stack-cores3-stackchan/sdkconfig` を消して作り直す
+- `patches/` ... SDK への最小パッチ（`0001` 追加 sdkconfig、`0002` Google TTS、`0003` サーボ・LED のコマンド、`0004` `stackchan.say`、`0005` say の声指定、`0007` なでなで発話の ask ターン）。上流 e8d2c98（2026-11-25）で適用確認。SDK を上げてパッチが当たらなくなったら `tools/make-*-patch.py` で作り直す。古いビルドの sdkconfig が新しい SDK と矛盾したら、`build-muse-m5stack-cores3-stackchan/sdkconfig` を消して作り直す
 - `sdkconfig.stackchan` ... CoreS3 向けの追加 sdkconfig
 - `tools/apply.sh` / `tools/build.sh` ... 反映とビルド（WSL）
 - `tools/flash.ps1` ... ビルド → 書き込みを1コマンドで行う（Windows）
-- `tools/make-tts-patch.py` / `tools/make-hw-patch.py` / `tools/make-say-patch.py` ... `patches/0002` / `0003` / `0004` の再生成
+- `tools/make-tts-patch.py` / `tools/make-hw-patch.py` / `tools/make-say-patch.py` / `tools/make-ask-patch.py` ... `patches/0002` / `0003` / `0004` / `0007` の再生成
 - `build-out/` ... ビルド成果物（gitignore 対象）
 
 ## 前提
@@ -82,6 +82,7 @@ Muse からは `stackchan.led`（`r`,`g`,`b`）と `stackchan.servo`（`x`,`y`,`
 | `>sway=DEG,HALF_MS[,UP]` | 首振りの振れ幅、片道の時間、見上げる角度を変える（既定 15°, 700ms, 8°。再起動で戻る） |
 | `>swaytest=SEC` | 話しかけずに、首振りを SEC 秒だけ動かす（調整用） |
 | `>pet=0` / `1` | ナデナデの反応を止める / 戻す |
+| `>dtap` / `>dtap=0` / `1` | 頭を 2 回タップしたことにする（なでなで発話の確認用）/ 2 回タップの判定を止める / 戻す |
 | `>stroke=N` | 頭を N 回なでたことにする（ナデナデの段階の確認用） |
 | `>ledfx=NAME[,SPEED[,R,G,B[,R2,G2,B2]]]` | LED の演出。rainbow / breath / blink / strobe / chase / wave / alternate / solid、`off` で止める |
 | `>ledpreset=NAME` | party / ocean / christmas / rainbow / calm_breath / alert_red / warm_white / cool_blue |
@@ -138,6 +139,16 @@ Muse（エージェント）から任意のテキストをスタックチャン�
 - チャットには投稿しない（履歴に残らない）。再生前に新しい say が来たら置き換え。会話中などで 60 秒以内に始められなければ破棄
 - 再生中に PWR を押すと中断して通常の録音に移る
 - TTS キー未設定なら `tts_not_configured` エラーを返す
+
+## なでなで発話（頭を 2 回タップ。#12）
+頭を軽く 2 回タップすると、スタックチャンが Muse に「何か話して」と頼み、返ってきた話題を喋る。話題リスト・先読み・差し込み（ニュース・天気・日付・近くのトリビアやグルメなど、公開してよいもの）は**すべて Muse 側**。本体は合図を送って返事を喋るだけ。
+- 判定（`stackchan_hw.c`）: 300ms 以内に離す軽いタップを、1 回目の押下から 500ms 以内にもう 1 回。間になでる動き（ストローク）が入る、長く触れる、なでている最中（ナデナデの喜びの間）、発話中は数えない。クールダウンなし。なでる反応（ナデナデ・うなずき・スピン）とは別
+- 合図: 文頭に目印 `「なでなで」`（`STACKCHAN_TAP_MARKER`）を付けた次のテキストをチャットに送る。Muse はこの目印で発話用ターンと判別し、先読みしたネタから 1〜2 文・80 文字くらいの口語で返す
+  > 「なでなで」頭を2回タップされたよ。先読みしてある話題から1つ選んで、そのまま声に出して話せる自然な口語で、1〜2文・80文字くらいで話して。
+  - 目印や文面を変えるときは `stackchan_say.c`（`stackchan_tap_talk`）と Muse 側の指示を揃える。チャット履歴にはユーザーの発言として残る
+- 返事: 普段の会話と同じ経路で、Google TTS で喋り、字幕・アバター・LED・首振りも連動（`patches/0007`。`stackchan.say` と同じく音声タスクが空いたときに始まる。再生中に PWR を押すと中断）
+- フォールバック: 送ってから 10 秒（`ASK_TIMEOUT_US`）返事が始まらなければ、本体の定型文を 1 つ喋る（`stackchan_fallback_phrase` の 6 パターンからランダム、同じものは続けない）。送信自体ができないときも、エラー表示のあとに定型文を喋る
+- シリアルで試す: `>dtap`（2 回タップしたことにする）
 
 ## ライセンス
 自作部分は Apache-2.0（`LICENSE`）。`patches/` は上流 muse-gadget-sdk（Apache-2.0）への差分で、上流の著作権表示はそのまま残る。m5stack-avatar (MIT) を参考/流用する場合は、ヘッダーとライセンス表記を残す。

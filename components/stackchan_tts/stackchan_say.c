@@ -9,6 +9,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -20,6 +21,7 @@ static const char *TAG = "sc.say";
 static SemaphoreHandle_t s_lock;
 static char *volatile s_text;  // pending text, or NULL
 static char s_voice[40];       // its voice, or "" (by language)
+static bool s_ask;             // the text is for Muse (sent as a chat message, the reply spoken), not to be spoken
 static int64_t s_posted_us;
 static void (*s_wake)(void);
 
@@ -45,7 +47,7 @@ bool stackchan_say_post(const char *text, size_t *bytes, bool *truncated) {
     return stackchan_say_post_voice(text, NULL, bytes, truncated);
 }
 
-bool stackchan_say_post_voice(const char *text, const char *voice, size_t *bytes, bool *truncated) {
+static bool post_text(const char *text, const char *voice, bool ask, size_t *bytes, bool *truncated) {
     if (!text || !text[0] || !ensure_lock()) return false;
     if (voice && strlen(voice) >= sizeof s_voice) return false;
     size_t n = strlen(text);
@@ -59,14 +61,52 @@ bool stackchan_say_post_voice(const char *text, const char *voice, size_t *bytes
     free(s_text);
     s_text = copy;
     strcpy(s_voice, voice ? voice : "");
+    s_ask = ask;
     s_posted_us = esp_timer_get_time();
     xSemaphoreGive(s_lock);
     if (bytes) *bytes = keep;
     if (truncated) *truncated = keep < n;
-    ESP_LOGI(TAG, "queued %u bytes%s%s%s", (unsigned)keep, keep < n ? " (truncated)" : "",
+    ESP_LOGI(TAG, "queued %u bytes%s%s%s%s", (unsigned)keep, ask ? " (ask Muse)" : "", keep < n ? " (truncated)" : "",
              voice ? ", voice " : "", voice ? voice : "");
     if (s_wake) s_wake();
     return true;
+}
+
+bool stackchan_say_post_voice(const char *text, const char *voice, size_t *bytes, bool *truncated) {
+    return post_text(text, voice, false, bytes, truncated);
+}
+
+bool stackchan_ask_post(const char *text) {
+    return post_text(text, NULL, true, NULL, NULL);
+}
+
+// ---- double tap (#12) ----
+
+// The message for Muse. It starts with STACKCHAN_TAP_MARKER, which Muse tells a spoken
+// ask by; the rest asks for what to say, in case it doesn't know the marker.
+bool stackchan_tap_talk(void) {
+    return stackchan_ask_post(STACKCHAN_TAP_MARKER
+                              "頭を2回タップされたよ。先読みしてある話題から1つ選んで、"
+                              "そのまま声に出して話せる自然な口語で、1〜2文・80文字くらいで話して。");
+}
+
+// What Stack-chan says when Muse doesn't answer in time.
+static const char *const k_fallback[] = {
+    "えへへ、さわってくれてありがとう。",
+    "ん？呼んだ？",
+    "ふふっ、くすぐったいよ。",
+    "お話ししたいことがあったんだけど、忘れちゃった。",
+    "今日もいい一日になるといいね。",
+    "ちょっと考え中なんだ。またあとでね。",
+};
+
+const char *stackchan_fallback_phrase(void) {
+    static int last = -1;
+    int n = (int)(sizeof k_fallback / sizeof k_fallback[0]);
+    int i = (int)(esp_random() % (uint32_t)n);
+    if (i == last) i = (i + 1) % n;   // not the same one twice running
+    last = i;
+    return k_fallback[i];
 }
 
 bool stackchan_say_waiting(void) {
@@ -74,10 +114,17 @@ bool stackchan_say_waiting(void) {
 }
 
 char *stackchan_say_take(void) {
+    return stackchan_say_take_kind(NULL);
+}
+
+char *stackchan_say_take_kind(bool *ask) {
+    if (ask) *ask = false;
     if (!s_lock) return NULL;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     char *t = s_text;
     s_text = NULL;
+    bool is_ask = s_ask;
+    s_ask = false;
     bool stale = t && esp_timer_get_time() - s_posted_us > SAY_STALE_US;
     // The voice goes to the TTS request that speaks this text (the next one started).
     if (t && !stale && s_voice[0]) stackchan_tts_set_next_voice(s_voice);
@@ -87,5 +134,6 @@ char *stackchan_say_take(void) {
         free(t);
         return NULL;
     }
+    if (ask) *ask = is_ask;
     return t;
 }

@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "stackchan_tts.h"
 
 static const char *TAG = "stackchan_hw";
 
@@ -440,6 +441,12 @@ static bool bus_5v_assert(void) {
 #define TOUCH_EVERY_TICKS   3      // ~60 ms (official 50 ms)
 #define SWIPE_THRESHOLD     40
 #define PET_RESTORE_MS      3000
+// Double tap (#12): two light taps, no stroke between them, make Stack-chan start talking
+// (stackchan_tap_talk: Muse picks a topic). A tap is a touch that ends within TAP_MAX_MS
+// without a stroke; the second tap must start within DOUBLE_TAP_MS of the first one starting.
+// Strokes, long touches, and taps while happy (being petted) or speaking are not taps. No cooldown.
+#define TAP_MAX_MS          300
+#define DOUBLE_TAP_MS       500
 #define PET_R 255
 #define PET_G 60
 #define PET_B 140
@@ -447,6 +454,7 @@ static bool bus_5v_assert(void) {
 static i2c_master_dev_handle_t s_si12t;
 static bool s_touch_ready;
 static volatile bool s_pet_on = true;
+static volatile bool s_dtap_on = true;    // >dtap=0|1
 static volatile uint8_t s_touch_raw;   // last OUTPUT1, for >touch
 static void (*volatile s_pet_cb)(void);   // the face's happy reaction (muse_state_make_happy)
 #define PET_FACE_EVERY_MS   1000   // the face stays happy 1.6 s per call: renew it while happy
@@ -715,6 +723,9 @@ static void hw_task(void *arg) {
     bool happy = false, wait_restore = false;
     int pet_x = STACKCHAN_SERVO_X_CENTER, pet_y = STACKCHAN_SERVO_Y_CENTER;
     bool speaking = false;
+    // double tap state
+    uint32_t press_at = 0, tap_press_at = 0;
+    bool swiped = false, tap_armed = false;
     int saved_x = STACKCHAN_SERVO_X_CENTER, saved_y = STACKCHAN_SERVO_Y_CENTER;
     float smooth = 0;
     int shown = -1;
@@ -755,6 +766,8 @@ static void hw_task(void *arg) {
                 }
             }
             if (g == G_SWIPE_FWD || g == G_SWIPE_BACK) {
+                swiped = true;
+                tap_armed = false;   // a stroke between two taps: not a double tap
                 ESP_LOGI(TAG, "head: stroke %s", g == G_SWIPE_FWD ? "forward" : "backward");
                 if (s_pet_on && !speaking) {
                     if (!happy) {   // remember where the head was, to go back to
@@ -817,12 +830,27 @@ static void hw_task(void *arg) {
                 }
             } else if (g == G_RELEASE) {
                 ESP_LOGI(TAG, "head: release");
+                bool light_tap = !swiped && !fake_stroke && (uint32_t)(now - press_at) <= TAP_MAX_MS;
+                if (light_tap && s_dtap_on && !happy && !speaking) {
+                    if (tap_armed && (uint32_t)(press_at - tap_press_at) <= DOUBLE_TAP_MS) {
+                        tap_armed = false;
+                        ESP_LOGI(TAG, "head: double tap");
+                        stackchan_tap_talk();
+                    } else {
+                        tap_armed = true;   // the first tap: wait for a second
+                        tap_press_at = press_at;
+                    }
+                } else {
+                    tap_armed = false;
+                }
                 if (happy) {
                     wait_restore = true;
                     pet_restore_at = now + PET_RESTORE_MS;
                 }
             } else if (g == G_PRESS) {
                 ESP_LOGI(TAG, "head: touch");
+                press_at = now;
+                swiped = false;
             }
         }
         joy -= JOY_COOL_PER_S * ANIM_TICK_MS / 1000.0f;
@@ -1327,6 +1355,11 @@ bool stackchan_hw_console_command(const char *line) {
         a = atoi(line + 5);
         esp_err_t err = stackchan_servo_spin(a);
         printf("@spin %d %s\n", a, err == ESP_OK ? "ok" : esp_err_to_name(err));
+    } else if (!strcmp(line, "dtap")) {   // >dtap  as if the head were double-tapped
+        printf("@dtap %s\n", stackchan_tap_talk() ? "queued" : "error (no memory)");
+    } else if (!strncmp(line, "dtap=", 5)) {   // >dtap=0|1  double tap talk off / on
+        s_dtap_on = line[5] == '1';
+        printf("@dtap %s\n", s_dtap_on ? "on" : "off");
     } else if (!strncmp(line, "pet=", 4)) {
         s_pet_on = line[4] == '1';
         printf("@pet %s\n", s_pet_on ? "on" : "off");

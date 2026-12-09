@@ -48,6 +48,24 @@ void stackchan_tts_set_next_voice(const char *voice);
 // (malloc'd, the caller frees; NULL if none, or dropped as stale).
 bool stackchan_say_waiting(void);
 char *stackchan_say_take(void);
+// The same, saying whether the text is an ask (below) rather than something to speak.
+char *stackchan_say_take_kind(bool *ask);
+
+// Queues text for Muse, as a chat message from the device: the reply is spoken (and shown) like
+// any other reply, by the same voice task that plays a say. Replaces a say or ask not yet taken.
+bool stackchan_ask_post(const char *text);
+
+// ---- Double tap (#12) ----
+
+// Starts every double-tap message. Muse tells a spoken ask by it, and answers in 1-2 spoken
+// sentences from its prepared topics. Change it here and in Muse's instructions together.
+#define STACKCHAN_TAP_MARKER "「なでなで」"
+
+// Asks Muse for something to say (an ask starting with the marker). Called on a double tap and by ">dtap".
+bool stackchan_tap_talk(void);
+
+// A short line for Stack-chan to say when Muse doesn't answer a tap in time (one of several).
+const char *stackchan_fallback_phrase(void);
 
 // Called after each post, so a resting voice task wakes for it.
 void stackchan_say_set_wake(void (*wake)(void));

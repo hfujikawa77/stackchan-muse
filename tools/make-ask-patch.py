@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Developer helper: edits a muse-gadget-sdk clone that already has patches 0001-0006
+applied (and committed, or the diff includes them) to add the "ask" turn (#12), then
+prints `git diff` of the touched files (save it as patches/0007-stackchan-ask.patch).
+Run: python3 make-ask-patch.py <sdk>/esp32
+
+An ask is a text that stackchan_ask_post() queued (a double tap queues one, see
+stackchan_tap_talk). The Muse voice task, which already starts a turn for a say
+(muse_hatch_say_begin), starts this one the same way, but the turn posts the text to
+the chat and plays the reply like any other: spoken through Google TTS, shown, with the
+speaking animation. muse_hatch_text_turn() (the serial console's typed turn) reports to
+the console and doesn't speak; an ask is a typed turn that does.
+If Muse hasn't started answering within ASK_TIMEOUT_US, the turn says one of Stack-chan's
+own lines (stackchan_fallback_phrase) instead; if the message can't be sent at all, that
+line is queued as a say."""
+import sys, pathlib
+
+root = pathlib.Path(sys.argv[1])
+
+def edit(rel, fn):
+    p = root / rel
+    s = p.read_text()
+    n = fn(s)
+    assert n != s, rel
+    p.write_text(n)
+
+def sub1(s, old, new):
+    assert s.count(old) == 1, old
+    return s.replace(old, new)
+
+def chat(s):
+    # the command
+    s = sub1(s, "CMD_OPTION, CMD_SAY,\n", "CMD_OPTION, CMD_SAY, CMD_ASK,\n")
+    s = sub1(s, "    char *text;              /* CMD_TEXT, CMD_SAY: malloc'd",
+             "    char *text;              /* CMD_TEXT, CMD_SAY, CMD_ASK: malloc'd")
+    # the turn's flag
+    s = sub1(s, "    bool local;              /* stackchan.say: nothing from the chat belongs to it */\n",
+             "    bool local;              /* stackchan.say: nothing from the chat belongs to it */\n"
+             "    bool ask;                /* a double tap's ask: no reply in ASK_TIMEOUT_US -> a line of its own */\n")
+    s = sub1(s, "#define TEXT_REPLY_TIMEOUT_US (5 * 60 * 1000000LL)",
+             "#define ASK_TIMEOUT_US (10 * 1000000LL)    /* Stack-chan's ask: chat posted -> first assistant message */\n"
+             "#define TEXT_REPLY_TIMEOUT_US (5 * 60 * 1000000LL)")
+    # ask_begin and ask_fallback: after say_begin, before the speech section
+    s = sub1(s, "/* ---- Turn: speech ---- */\n",
+"""/*
+ * Stack-chan's ask (a double tap): the text goes to the chat as a typed message and the
+ * reply is played like a spoken one. Replies arrive through the ordinary path (on_message,
+ * start_tts). If the message can't go out, the fallback line is queued as a say instead.
+ */
+static void ask_begin(uint32_t gen, const char *text)
+{
+    if (turn_start(gen, false)) {   /* ends a typed turn in progress, as a press does */
+        s_turn.ask = true;
+        stackchan_tts_prewarm();   /* TLS to Google while Muse thinks */
+        ESP_LOGI(TAG, "stackchan ask: %u bytes", (unsigned)strlen(text));
+        send_chat(text, "text", false);
+        if (s_turn.phase == P_WAIT_REPLY) {
+            return;
+        }
+    }
+    /* turn_fail told the voice task; the line follows its error. */
+    stackchan_say_post(stackchan_fallback_phrase(), nullptr, nullptr);
+}
+
+/* No answer from Muse in time: this turn says a line of Stack-chan's own, as a say does. */
+static void ask_fallback(void)
+{
+    ESP_LOGW(TAG, "stackchan ask: no reply in %d s, saying a line of its own", (int)(ASK_TIMEOUT_US / 1000000));
+    int64_t t = now_us();
+    s_turn.local = true;   /* a late reply is left alone (on_event) */
+    s_turn.agent_busy = s_turn.detached = false;
+    s_turn.last_event_us = s_turn.last_content_us = t - SETTLE_US;
+    msg_t &m = s_turn.msgs[s_turn.nmsgs++];
+    m = msg_t{};
+    strlcpy(m.id, "local-fallback", sizeof(m.id));
+    append_text(m, stackchan_fallback_phrase());
+    message_done(0, nullptr);
+}
+
+/* ---- Turn: speech ---- */
+""")
+    # the timeout: while no message has started
+    s = sub1(s, "    if (!s_turn.nmsgs) {\n        /* Muse says it's still on it",
+             "    if (!s_turn.nmsgs && s_turn.ask && t - s_turn.chat_us > ASK_TIMEOUT_US) {\n"
+             "        ask_fallback();\n"
+             "        return;\n"
+             "    }\n"
+             "    if (!s_turn.nmsgs) {\n        /* Muse says it's still on it")
+    # the dispatch
+    s = sub1(s, "    case CMD_SAY:\n        if (cmd.gen == s_gen.load()) {\n            say_begin(cmd.gen, cmd.text);\n        }\n        free(cmd.text);\n        break;\n",
+             "    case CMD_SAY:\n        if (cmd.gen == s_gen.load()) {\n            say_begin(cmd.gen, cmd.text);\n        }\n        free(cmd.text);\n        break;\n"
+             "    case CMD_ASK:\n        if (cmd.gen == s_gen.load()) {\n            ask_begin(cmd.gen, cmd.text);\n        }\n        free(cmd.text);\n        break;\n")
+    # the voice task's entry point: a say or an ask
+    s = sub1(s, "    char *text = stackchan_say_take();\n    if (!text) {\n        return false;\n    }\n",
+             "    bool ask = false;\n    char *text = stackchan_say_take_kind(&ask);\n    if (!text) {\n        return false;\n    }\n")
+    s = sub1(s, "    cmd_t cmd{ CMD_SAY, gen, text };\n", "    cmd_t cmd{ ask ? CMD_ASK : CMD_SAY, gen, text };\n")
+    s = sub1(s, 'ESP_LOGW(TAG, "stackchan.say dropped: session busy");',
+             'ESP_LOGW(TAG, "stackchan.%s dropped: session busy", ask ? "ask" : "say");')
+    return s
+
+edit("components/muse/muse_chat_session.cpp", chat)
+
+edit("components/muse/muse_chat.h", lambda s: sub1(s,
+    " * waiting (stackchan_say_take); it then starts a turn of its own that speaks\n"
+    " * that text, played like any reply (muse_hatch_turn_event and the rest),\n"
+    " * without posting anything to the chat.\n",
+    " * waiting (stackchan_say_take_kind); it then starts a turn of its own that speaks\n"
+    " * that text, played like any reply (muse_hatch_turn_event and the rest),\n"
+    " * without posting anything to the chat. An ask (a double tap) instead posts\n"
+    " * the text to the chat and plays Muse's reply the same way.\n"))
