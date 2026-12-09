@@ -16,7 +16,7 @@ index e082c1c..19f6306 100644
  bool muse_hatch_say_begin(void);
  
 diff --git a/esp32/components/muse/muse_chat_session.cpp b/esp32/components/muse/muse_chat_session.cpp
-index 7391756..37c13eb 100644
+index 7391756..e3b1338 100644
 --- a/esp32/components/muse/muse_chat_session.cpp
 +++ b/esp32/components/muse/muse_chat_session.cpp
 @@ -149,6 +149,7 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
@@ -95,7 +95,21 @@ index 7391756..37c13eb 100644
  /* ---- Turn: speech ---- */
  
  static void start_tts(void)
-@@ -2473,6 +2510,10 @@ static void check_turn(void)
+@@ -2270,7 +2307,12 @@ static void start_tts(void)
+          * and finishes the message once it's drained.
+          */
+         s_turn.sc_tts = false;
+-        if (s_turn.texts && s_turn.texts[i * TEXT_MAX] && s_turn.mp3 && stackchan_tts_begin(s_turn.texts + i * TEXT_MAX)) {
++        const char *speech = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
++        static char quoted[TEXT_MAX];   /* the start_tts caller is the one session task */
++        if (s_turn.ask && speech && stackchan_quoted_speech(speech, quoted, sizeof(quoted))) {
++            speech = quoted;   /* the captions keep the whole reply */
++        }
++        if (speech && speech[0] && s_turn.mp3 && stackchan_tts_begin(speech)) {
+             m.pcm_start = s_turn.pcm_out;
+             m.pcm_frames = 0;
+             m.tts = TTS_ACTIVE;
+@@ -2473,6 +2515,10 @@ static void check_turn(void)
          turn_done(complete && !s_turn.agent_busy);
          return;
      }
@@ -106,7 +120,7 @@ index 7391756..37c13eb 100644
      if (!s_turn.nmsgs) {
          /* Muse says it's still on it: say so, and play its reply when it comes. */
          if (!text && s_turn.acked && s_turn.agent_busy && s_incoming_used && t - s_turn.chat_us > DETACH_US) {
-@@ -2815,6 +2856,12 @@ static void handle(const cmd_t &cmd)
+@@ -2815,6 +2861,12 @@ static void handle(const cmd_t &cmd)
          }
          free(cmd.text);
          break;
@@ -119,7 +133,7 @@ index 7391756..37c13eb 100644
  #if CONFIG_MUSE_PHOTO_NOTES
      case CMD_PHOTO:
          photo_attach(cmd.text, cmd.len, cmd.gen);
-@@ -3200,16 +3247,17 @@ extern "C" bool muse_hatch_say_begin(void)
+@@ -3200,16 +3252,17 @@ extern "C" bool muse_hatch_say_begin(void)
      if (!s_cmds) {
          return false;
      }

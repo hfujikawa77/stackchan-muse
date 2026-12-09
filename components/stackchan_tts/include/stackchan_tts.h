@@ -64,6 +64,12 @@ bool stackchan_ask_post(const char *text);
 // Asks Muse for something to say (an ask starting with the marker). Called on a double tap and by ">dtap".
 bool stackchan_tap_talk(void);
 
+// What to speak of a reply to an ask: only what is inside its 「」 (several are joined; text
+// outside them, like a lead-in, is not spoken). Writes it to out (cap bytes, NUL-terminated) and
+// returns true; returns false when the reply has no 「」 or they are empty, and then all of it is
+// spoken. Only asks use it: other replies are spoken whole.
+bool stackchan_quoted_speech(const char *text, char *out, size_t cap);
+
 // A short line for Stack-chan to say when Muse doesn't answer a tap in time (one of several).
 const char *stackchan_fallback_phrase(void);
 

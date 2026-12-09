@@ -12,7 +12,9 @@ speaking animation. muse_hatch_text_turn() (the serial console's typed turn) rep
 the console and doesn't speak; an ask is a typed turn that does.
 If Muse hasn't started answering within ASK_TIMEOUT_US, the turn says one of Stack-chan's
 own lines (stackchan_fallback_phrase) instead; if the message can't be sent at all, that
-line is queued as a say."""
+line is queued as a say.
+What is spoken of an ask's reply is the contents of its 「」 only (stackchan_quoted_speech);
+a reply without 「」 is spoken whole. The captions show the whole reply."""
 import sys, pathlib
 
 root = pathlib.Path(sys.argv[1])
@@ -86,6 +88,14 @@ static void ask_fallback(void)
              "        return;\n"
              "    }\n"
              "    if (!s_turn.nmsgs) {\n        /* Muse says it's still on it")
+    # what is spoken of an ask's reply: the contents of its 「」 only (no 「」: all of it)
+    s = sub1(s, "        if (s_turn.texts && s_turn.texts[i * TEXT_MAX] && s_turn.mp3 && stackchan_tts_begin(s_turn.texts + i * TEXT_MAX)) {\n",
+             "        const char *speech = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;\n"
+             "        static char quoted[TEXT_MAX];   /* the start_tts caller is the one session task */\n"
+             "        if (s_turn.ask && speech && stackchan_quoted_speech(speech, quoted, sizeof(quoted))) {\n"
+             "            speech = quoted;   /* the captions keep the whole reply */\n"
+             "        }\n"
+             "        if (speech && speech[0] && s_turn.mp3 && stackchan_tts_begin(speech)) {\n")
     # the dispatch
     s = sub1(s, "    case CMD_SAY:\n        if (cmd.gen == s_gen.load()) {\n            say_begin(cmd.gen, cmd.text);\n        }\n        free(cmd.text);\n        break;\n",
              "    case CMD_SAY:\n        if (cmd.gen == s_gen.load()) {\n            say_begin(cmd.gen, cmd.text);\n        }\n        free(cmd.text);\n        break;\n"

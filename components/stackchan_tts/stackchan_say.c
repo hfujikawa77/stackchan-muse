@@ -90,6 +90,62 @@ bool stackchan_tap_talk(void) {
                               "そのまま声に出して話せる自然な口語で、1〜2文・80文字くらいで話して。");
 }
 
+// What is spoken of a reply to an ask (#12): the contents of its 「」 only, not the narration
+// around them. Several 「」 are joined in order (a 。 between them unless one already ends in
+// punctuation); a nested 「」 / 『』 stays inside its outer one; one never closed runs to the end.
+// Returns false, with out untouched, when there is no 「」 or nothing inside them: speak all of it.
+bool stackchan_quoted_speech(const char *text, char *out, size_t cap) {
+    static const char OPEN[] = "\xE3\x80\x8C", CLOSE[] = "\xE3\x80\x8D";       // 「 」
+    static const char OPEN2[] = "\xE3\x80\x8E", CLOSE2[] = "\xE3\x80\x8F";     // 『 』
+    if (!text || !out || cap < 2) return false;
+    size_t n = 0;
+    int depth = 0;
+    const char *last = NULL;   // the start of the last character copied
+    for (const char *p = text; *p;) {
+        bool open = !strncmp(p, OPEN, 3) || !strncmp(p, OPEN2, 3);
+        bool close = !strncmp(p, CLOSE, 3) || !strncmp(p, CLOSE2, 3);
+        if (open && depth++ == 0) {   // an outer 「: a new piece starts
+            if (n) {
+                // Join: a 。 unless the previous piece ends in 。！？ (or ! ?).
+                bool stop = !strncmp(last, "\xE3\x80\x82", 3) || !strncmp(last, "\xEF\xBC\x81", 3) ||
+                            !strncmp(last, "\xEF\xBC\x9F", 3) || *last == '!' || *last == '?';
+                if (!stop && n + 3 < cap) {
+                    memcpy(out + n, "\xE3\x80\x82", 3);
+                    last = out + n;
+                    n += 3;
+                }
+            }
+            p += 3;
+            continue;
+        }
+        if (close && depth > 0) {
+            if (--depth == 0) { p += 3; continue; }   // the outer 」: the piece ends
+        }
+        if (depth > 0) {
+            size_t len = 1;
+            if ((unsigned char)*p >= 0xF0) len = 4;
+            else if ((unsigned char)*p >= 0xE0) len = 3;
+            else if ((unsigned char)*p >= 0xC0) len = 2;
+            if (n + len >= cap) break;   // no room: stop on a whole character
+            for (size_t i = 0; i < len && p[i]; i++) out[n + i] = p[i];
+            last = out + n;
+            n += len;
+            p += len;
+        } else {
+            p++;
+        }
+    }
+    // `last` points into out, which may have been joined past: recheck non-blank content.
+    bool any = false;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)out[i];
+        if (c != ' ' && c != '\n' && c != '\t') { any = true; break; }
+    }
+    if (!any) return false;
+    out[n] = 0;
+    return true;
+}
+
 // What Stack-chan says when Muse doesn't answer in time.
 static const char *const k_fallback[] = {
     "えへへ、さわってくれてありがとう。",
