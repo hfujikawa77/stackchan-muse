@@ -8,17 +8,18 @@ Stack-chan (M5Stack CoreS3) を Muse ガジェットとして動かすための�
 - `avatar/muse_pixel.c` ... ｽﾀｯｸﾁｬﾝ風アバターのレンダラ（SDK の `components/muse/avatar/` へコピー。上流側では gitignore 対象）
 - `components/stackchan_hw/` ... サーボ・LED・頭タッチのドライバ（ESP-IDF コンポーネント）
 - `components/stackchan_tts/` ... Google Cloud TTS による読み上げ
-- `patches/` ... SDK への最小パッチ（`0001` 追加 sdkconfig、`0002` Google TTS、`0003` サーボ・LED のコマンド、`0004` `stackchan.say`、`0005` say の声指定、`0007` なでなで発話の ask ターン）。上流 e8d2c98（2026-11-25）で適用確認。SDK を上げてパッチが当たらなくなったら `tools/make-*-patch.py` で作り直す。古いビルドの sdkconfig が新しい SDK と矛盾したら、`build-muse-m5stack-cores3-stackchan/sdkconfig` を消して作り直す
+- `patches/` ... SDK への最小パッチ（`0001` 追加 sdkconfig、`0002` Google TTS を SDK 公式の `muse_tts` プロバイダに載せる、`0003` サーボ・LED のコマンド、`0004` `stackchan.say`、`0005` say の声指定、`0006` CoreS3 の 3D アバターとハート・波の演出、`0007` なでなで発話の ask ターン）。SDK を上げてパッチが当たらなくなったら `tools/make-*-patch.py` で作り直す。古いビルドの sdkconfig が新しい SDK と矛盾したら、`build-muse-m5stack-cores3-stackchan/sdkconfig` を消して作り直す
 - `sdkconfig.stackchan` ... CoreS3 向けの追加 sdkconfig
-- `tools/apply.sh` / `tools/build.sh` ... 反映とビルド（WSL）
+- `tools/apply.sh` / `tools/build.sh` ... 反映とビルド（WSL）。`apply.sh` は SDK のクローンを `SDK_REF`（既定 `stackchan/base`）へ強制的に合わせてからパッチを当てる。SDK に直接加えた変更は消える
 - `tools/flash.ps1` ... ビルド → 書き込みを1コマンドで行う（Windows）
-- `tools/make-tts-patch.py` / `tools/make-hw-patch.py` / `tools/make-say-patch.py` / `tools/make-ask-patch.py` ... `patches/0002` / `0003` / `0004` / `0007` の再生成
+- `tools/make-tts-patch.py` / `tools/make-hw-patch.py` / `tools/make-say-patch.py` / `tools/make-ask-patch.py` / `tools/make-3d-cores3-patch.py` / `tools/make-say-voice-patch.py` ... `patches/0002` / `0003` / `0004` / `0005` / `0006` / `0007` の再生成
 - `build-out/` ... ビルド成果物（gitignore 対象）
 
 ## 前提
 - ESP-IDF **v6.0.3**（WSL2 Ubuntu に導入）
 - SDK トークン（gadgets.muse.ai）と利用規約への同意
 - `muse-gadget-sdk` を clone 済み（既定は隣のディレクトリ。`SDK_DIR` で変更可。WSL では `~/muse-gadget-sdk` を推奨）
+- SDK 側のブランチ `stackchan/base`: 3D アバターの PR #513（`refs/pull/513/head`）に最新の上流 `main` を合わせたもの。`apply.sh` はこのブランチを前提にする。新しい上流を取り込むときは、`stackchan/base` に上流 `main` をマージしてから、パッチを作り直す
 
 ## 使い方（WSL2 + Windows）
 ビルドは WSL2、書き込みは Windows の COM ポートから行う（usbipd・管理者権限は不要）。
