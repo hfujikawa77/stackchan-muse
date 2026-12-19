@@ -450,6 +450,7 @@ static bool bus_5v_assert(void) {
 #define PET_R 255
 #define PET_G 60
 #define PET_B 140
+#define PET_FX_MS 1600   // how long each pink pattern lasts while being petted
 
 static i2c_master_dev_handle_t s_si12t;
 static bool s_touch_ready;
@@ -996,15 +997,16 @@ static void hw_task(void *arg) {
                 fx_t r = {.fx = STACKCHAN_FX_RAINBOW, .speed = 8};
                 render_fx(&r, now);
                 frame_send();
-            } else if (joy >= JOY_WAG) {        // happy: pink breathing
-                fx_t b = {.fx = STACKCHAN_FX_BREATH, .r = PET_R, .g = PET_G, .b = PET_B, .speed = 8};
-                render_fx(&b, now);
+            } else {   // pink, the pattern changing every PET_FX_MS: a wave at first, and with joy chase, blink and breath
+                static const struct { int fx; int speed; } k_pet_fx[] = {
+                    {STACKCHAN_FX_WAVE, 6}, {STACKCHAN_FX_CHASE, 7}, {STACKCHAN_FX_BLINK, 4}, {STACKCHAN_FX_BREATH, 8},
+                };
+                int n = joy >= JOY_WAG ? 4 : 1;   // a gentle touch is only the wave
+                int k = (int)((now / PET_FX_MS) % (uint32_t)n);
+                fx_t p = {.fx = k_pet_fx[k].fx, .r = PET_R, .g = PET_G, .b = PET_B, .speed = k_pet_fx[k].speed};
+                render_fx(&p, now);
                 frame_send();
                 shown = -2;
-            } else if (changed || shown == -2) {
-                frame_fill(PET_R, PET_G, PET_B);
-                frame_send();
-                shown = -1;
             }
             break;
         case L_UI: {      // listening: blue breath; thinking: yellow dots going round (as HermesLLM)

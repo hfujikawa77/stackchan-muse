@@ -275,7 +275,7 @@ diff --git a/esp32/components/muse/boards/board_m5stack_cores3.c b/esp32/compone
      .height = BSP_LCD_V_RES,
      .round = false,
 +#if MUSE_CACHED_AVATAR
-+    .avatar_px = 240,   /* stackchan-muse: the 3D avatar larger than the default 160 (#16) */
++    .avatar_px = 280,   /* stackchan-muse: the 3D avatar larger than the default 160 (#16) */
 +#endif
      .touch = true,
      .diagonal_in = 2.0f,

@@ -11,7 +11,7 @@ out = pathlib.Path(sys.argv[2])
 CMAKE = "components/muse/CMakeLists.txt"
 UI = "components/muse/muse_ui.c"
 BOARD = "components/muse/boards/board_m5stack_cores3.c"
-AVATAR_PX = 240   # the layout picks 160 (2/3 of 240) for this short landscape screen
+AVATAR_PX = 280   # one size over the screen height (240): the 3D avatar is centred and a little cropped
 STUB = "components/muse/boards/muse_lcd_bands_none.c"
 
 STUB_SRC = r'''/* stackchan-muse: the transfer counters of muse_lcd_bands.c for a board that draws
