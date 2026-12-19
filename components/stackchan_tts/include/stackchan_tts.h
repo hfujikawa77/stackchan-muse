@@ -21,6 +21,15 @@ bool stackchan_tts_begin(const char *text);
 // the request is complete and fully read; *failed when it ended with no audio.
 size_t stackchan_tts_read(unsigned char *dst, size_t max, bool *ended, bool *failed);
 
+// Muse's text-to-speech provider hook (muse_tts.h): the four calls muse_app.c registers. The
+// session asks start() to speak a reply and plays the MP3 read() returns. state() is the
+// value of muse_tts_state_t (0 idle, 1 running, 2 done, 3 failed): it turns 3 when no audio
+// came within 12 s. cancel() drops the request in flight, if any.
+bool stackchan_tts_provider_start(const char *text);
+size_t stackchan_tts_provider_read(unsigned char *dst, size_t max);
+int stackchan_tts_provider_state(void);
+void stackchan_tts_provider_cancel(void);
+
 // Serial commands (line without the leading '>'): "tts_key=...", "tts_voice=...",
 // "tts_voice_en=...", "tts_voice_mn=..." ("" restores the default), "tts_key=" (clear),
 // "say=TEXT", "sayv=VOICE,TEXT". Returns true if the line was one of them.

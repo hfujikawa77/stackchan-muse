@@ -1,7 +1,7 @@
 diff --git a/esp32/components/muse/CMakeLists.txt b/esp32/components/muse/CMakeLists.txt
 --- a/esp32/components/muse/CMakeLists.txt
 +++ b/esp32/components/muse/CMakeLists.txt
-@@ -116,10 +116,14 @@
+@@ -188,10 +188,14 @@
      if(custom_avatar)
          message(STATUS "Custom avatar: components/muse/avatar/muse_pixel.c")
          list(APPEND srcs "avatar/muse_pixel.c")
@@ -16,11 +16,11 @@ diff --git a/esp32/components/muse/CMakeLists.txt b/esp32/components/muse/CMakeL
 +        endif()
      else()
          list(APPEND srcs "../../avatar/muse_pixel.c")
-     endif()
+         if(NOT CONFIG_MUSE_GADGET_BLE_AUDIO)
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
-@@ -54,7 +54,13 @@
+@@ -73,7 +73,13 @@
  #include "muse_pixel.h"
  #if MUSE_CACHED_AVATAR
  #include "muse_3d.h"
@@ -34,9 +34,17 @@ diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
  #define LAYOUT_GRID 160   /* retain this board's existing artwork margins and caption placement */
  #else
  #define LAYOUT_GRID MUSE_PX_W
-@@ -2780,6 +2786,224 @@
- /* A legacy custom C renderer can keep its original four-function API. */
- __attribute__((weak)) void muse_pixel_set_background(uint32_t rgb) {(void)rgb;}
+@@ -5232,6 +5238,7 @@
+ #if MUSE_CACHED_AVATAR
+         s_was_visible = !lv_obj_has_flag(s_canvas, LV_OBJ_FLAG_HIDDEN);
+         if (s_was_visible) update_cached_avatar(&pose, !was_visible);
++        fx_effects_tick(mode, pose.happy, s_was_visible);   /* stackchan-muse: hearts, sparkles, waves */
+ #else
+         muse_pixel_render(&pose);
+         invalidate_muse();
+@@ -5257,6 +5264,224 @@
+     turn_dot_sync();   /* within a refresh of the change, like the ring */
+ }
  
 +
 +#if MUSE_CACHED_AVATAR
@@ -258,19 +266,11 @@ diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
 +
  static void frame_tick(lv_timer_t *timer)
  {
- #if MUSE_CACHED_AVATAR
-@@ -2948,6 +3172,7 @@
- #if MUSE_CACHED_AVATAR
-         s_was_visible = !lv_obj_has_flag(s_canvas, LV_OBJ_FLAG_HIDDEN);
-         if (s_was_visible) update_cached_avatar(mode, &pose, !was_visible);
-+        fx_effects_tick(mode, pose.happy, s_was_visible);   /* stackchan-muse: hearts, sparkles, waves */
- #else
-         muse_pixel_render(&pose);
-         invalidate_muse();
+     (void)timer;
 diff --git a/esp32/components/muse/boards/board_m5stack_cores3.c b/esp32/components/muse/boards/board_m5stack_cores3.c
 --- a/esp32/components/muse/boards/board_m5stack_cores3.c
 +++ b/esp32/components/muse/boards/board_m5stack_cores3.c
-@@ -170,6 +170,9 @@
+@@ -229,6 +229,9 @@
      .width = BSP_LCD_H_RES,
      .height = BSP_LCD_V_RES,
      .round = false,

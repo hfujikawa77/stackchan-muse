@@ -6,9 +6,9 @@ Run: python3 make-ask-patch.py <sdk>/esp32
 
 An ask is a text that stackchan_ask_post() queued (a double tap queues one, see
 stackchan_tap_talk). The Muse voice task, which already starts a turn for a say
-(muse_hatch_say_begin), starts this one the same way, but the turn posts the text to
+(muse_chat_say_begin), starts this one the same way, but the turn posts the text to
 the chat and plays the reply like any other: spoken through Google TTS, shown, with the
-speaking animation. muse_hatch_text_turn() (the serial console's typed turn) reports to
+speaking animation. muse_chat_text_turn() (the serial console's typed turn) reports to
 the console and doesn't speak; an ask is a typed turn that does.
 If Muse hasn't started answering within ASK_TIMEOUT_US, the turn says one of Stack-chan's
 own lines (stackchan_fallback_phrase) instead; if the message can't be sent at all, that
@@ -29,6 +29,13 @@ def edit(rel, fn):
 def sub1(s, old, new):
     assert s.count(old) == 1, old
     return s.replace(old, new)
+
+def sub_any(s, pairs):
+    """The first (old, new) whose old is in s, exactly once: anchors that differ between SDK versions."""
+    for old, new in pairs:
+        if s.count(old) == 1:
+            return s.replace(old, new)
+    raise AssertionError("none of: " + " | ".join(o for o, _ in pairs))
 
 def chat(s):
     # the command
@@ -85,24 +92,32 @@ static void ask_fallback(void)
 /* ---- Turn: speech ---- */
 """)
     # the timeout: while no message has started
-    s = sub1(s, "    if (!s_turn.nmsgs) {\n        /* Muse says it's still on it",
-             "    if (!s_turn.nmsgs && s_turn.ask && t - s_turn.chat_us > ASK_TIMEOUT_US) {\n"
+    # (newer SDKs: `ours` counts the messages that are this turn's own, `!ours` where `!nmsgs` was)
+    for cond in ("ours", "s_turn.nmsgs"):
+        old = "    if (!%s) {\n        /* Muse says it's still on it" % cond
+        if s.count(old) == 1:
+            break
+    s = sub1(s, old,
+             "    if (!%s && s_turn.ask && t - s_turn.chat_us > ASK_TIMEOUT_US) {\n"
              "        ask_fallback();\n"
              "        return;\n"
              "    }\n"
-             "    if (!s_turn.nmsgs) {\n        /* Muse says it's still on it")
+             "    if (!%s) {\n        /* Muse says it's still on it" % (cond, cond))
     # An ask is answered by one spoken message: only what is inside 「」 (all of a reply without
     # any), and once one is spoken no other message of the turn speaks. A reply without 「」 waits
     # a moment for one that has them (narration in one message, the line in the next).
-    s = sub1(s, "        if (s_turn.texts && s_turn.texts[i * TEXT_MAX] && s_turn.mp3 && stackchan_tts_begin(s_turn.texts + i * TEXT_MAX)) {\n",
-             "        const char *speech = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;\n"
+    # The speech filter runs in start_tts() before a message is taken for speaking; what it
+    # picks goes to the SDK's tts_speak() (muse_tts.h provider) in place of the message's own text.
+    s = sub1(s, "        m.pcm_start = s_turn.pcm_out;\n        m.tts = TTS_ACTIVE;\n        s_turn.tts_msg = i;\n",
+             "        const char *speech = nullptr;   /* what to speak instead of the message's own text */\n"
              "        static char quoted[TEXT_MAX];   /* the start_tts caller is the one session task */\n"
-             "        if (s_turn.ask && !s_turn.local && speech) {\n"
+             "        const char *own = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;\n"
+             "        if (s_turn.ask && !s_turn.local && own && own[0]) {\n"
              "            if (s_turn.ask_spoke) {   /* already answered: not twice */\n"
              "                m.tts = TTS_FINISHED;\n"
              "                continue;\n"
              "            }\n"
-             "            if (!strstr(speech, \"\\xE3\\x80\\x8C\")) {   /* no 「 in it */\n"
+             "            if (!strstr(own, \"\\xE3\\x80\\x8C\")) {   /* no 「 in it */\n"
              "                bool quoted_elsewhere = false;\n"
              "                for (int j = 0; j < s_turn.nmsgs && s_turn.texts; j++) {\n"
              "                    quoted_elsewhere |= j != i && s_turn.msgs[j].len && strstr(s_turn.texts + j * TEXT_MAX, \"\\xE3\\x80\\x8C\");\n"
@@ -114,16 +129,26 @@ static void ask_fallback(void)
              "                if (now_us() - s_turn.last_content_us < ASK_HOLD_US) {\n"
              "                    return;   /* a message with 「」 may follow */\n"
              "                }\n"
-             "            } else if (stackchan_quoted_speech(speech, quoted, sizeof(quoted))) {\n"
+             "            } else if (stackchan_quoted_speech(own, quoted, sizeof(quoted))) {\n"
              "                speech = quoted;   /* the captions keep the whole reply */\n"
              "            }\n"
              "            s_turn.ask_spoke = true;\n"
              "        }\n"
-             "        if (speech && speech[0] && s_turn.mp3 && stackchan_tts_begin(speech)) {\n")
+             "        m.pcm_start = s_turn.pcm_out;\n        m.tts = TTS_ACTIVE;\n        s_turn.tts_msg = i;\n")
+    s = sub1(s, "static bool tts_speak(int i)\n{\n    const muse_tts_provider_t *tts = s_tts.load();\n"
+                "    const char *text = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;\n",
+             "static bool tts_speak(int i, const char *speech)\n{\n    const muse_tts_provider_t *tts = s_tts.load();\n"
+             "    const char *text = speech ? speech : s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;\n")
+    s = sub1(s, "        if (voiced && tts_speak(i)) {\n", "        if (voiced && tts_speak(i, speech)) {\n")
     # one turn's end: let the next tap in, and tell whether a reply was spoken
-    s = sub1(s, "    turn_reset_streams();\n    s_turn.phase = P_IDLE;\n",
-             "    if (s_turn.ask) {\n        stackchan_ask_end(s_turn.ask_spoke);\n        s_turn.ask = false;\n    }\n"
-             "    turn_reset_streams();\n    s_turn.phase = P_IDLE;\n")
+    s = sub_any(s, [
+        ("    turn_reset_streams();\n    for (int i = 0; i < s_turn.nheld; i++) {",
+         "    if (s_turn.ask) {\n        stackchan_ask_end(s_turn.ask_spoke);\n        s_turn.ask = false;\n    }\n"
+         "    turn_reset_streams();\n    for (int i = 0; i < s_turn.nheld; i++) {"),
+        ("    turn_reset_streams();\n    s_turn.phase = P_IDLE;\n",
+         "    if (s_turn.ask) {\n        stackchan_ask_end(s_turn.ask_spoke);\n        s_turn.ask = false;\n    }\n"
+         "    turn_reset_streams();\n    s_turn.phase = P_IDLE;\n"),
+    ])
     # a late reply to an ask is not played afterwards as an incoming one
     s = sub1(s, "    bool more = !text && s_incoming_used && (s_turn.detached || s_turn.agent_busy);",
              "    bool more = !text && !s_turn.ask && s_incoming_used && (s_turn.detached || s_turn.agent_busy);")
@@ -143,9 +168,9 @@ edit("components/muse/muse_chat_session.cpp", chat)
 
 edit("components/muse/muse_chat.h", lambda s: sub1(s,
     " * waiting (stackchan_say_take); it then starts a turn of its own that speaks\n"
-    " * that text, played like any reply (muse_hatch_turn_event and the rest),\n"
+    " * that text, played like any reply (muse_chat_turn_event and the rest),\n"
     " * without posting anything to the chat.\n",
     " * waiting (stackchan_say_take_kind); it then starts a turn of its own that speaks\n"
-    " * that text, played like any reply (muse_hatch_turn_event and the rest),\n"
+    " * that text, played like any reply (muse_chat_turn_event and the rest),\n"
     " * without posting anything to the chat. An ask (a double tap) instead posts\n"
     " * the text to the chat and plays Muse's reply the same way.\n"))

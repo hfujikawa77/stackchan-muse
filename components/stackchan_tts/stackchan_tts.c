@@ -610,3 +610,63 @@ size_t stackchan_tts_read(unsigned char *dst, size_t max, bool *ended, bool *fai
     }
     return n;
 }
+
+// ---- Muse's text-to-speech provider hook (muse_tts.h) ------------------------------
+// The SDK's chat session asks a provider to speak each reply and plays the MP3 it returns.
+// These four are that provider; muse_app.c wraps them in a muse_tts_provider_t (this
+// component can't include muse_tts.h: muse requires it, not the other way round).
+#define PROVIDER_GIVE_UP_US (12 * 1000000LL)   // no audio by then: the request failed
+
+static bool s_prov_active;             // a request of the session's is in flight
+static bool s_prov_ended, s_prov_failed, s_prov_got;
+static int64_t s_prov_t0;
+
+// A newer generation stops the worker's request and hides what it already buffered.
+static void drop_request(void) {
+    if (!s_lock) return;   // the worker never started
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    free(s_pending);
+    s_pending = NULL;
+    ++s_gen;
+    xSemaphoreGive(s_lock);
+}
+
+bool stackchan_tts_provider_start(const char *text) {
+    s_prov_active = false;
+    if (!stackchan_tts_begin(text)) return false;   // not configured: the reply is shown in silence
+    s_prov_ended = s_prov_failed = s_prov_got = false;
+    s_prov_t0 = esp_timer_get_time();
+    s_prov_active = true;
+    return true;
+}
+
+size_t stackchan_tts_provider_read(unsigned char *dst, size_t max) {
+    if (!s_prov_active) return 0;
+    bool ended, failed;
+    size_t n = stackchan_tts_read(dst, max, &ended, &failed);
+    if (n) s_prov_got = true;
+    if (ended) {
+        s_prov_ended = true;
+        s_prov_failed = failed;
+    }
+    return n;
+}
+
+// 0 idle, 1 running, 2 done, 3 failed: the values of muse_tts_state_t.
+int stackchan_tts_provider_state(void) {
+    if (!s_prov_active) return 0;
+    if (s_prov_ended) return s_prov_failed ? 3 : 2;
+    if (!s_prov_got && esp_timer_get_time() - s_prov_t0 > PROVIDER_GIVE_UP_US) {
+        ESP_LOGW(TAG, "no audio in %d s: giving up on this request", (int)(PROVIDER_GIVE_UP_US / 1000000));
+        drop_request();
+        s_prov_ended = s_prov_failed = true;   // the session shows the text instead
+        return 3;
+    }
+    return 1;
+}
+
+void stackchan_tts_provider_cancel(void) {
+    if (!s_prov_active) return;
+    s_prov_active = false;
+    drop_request();
+}

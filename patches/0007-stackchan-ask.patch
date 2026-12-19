@@ -1,25 +1,25 @@
 diff --git a/esp32/components/muse/muse_chat.h b/esp32/components/muse/muse_chat.h
-index e082c1c..19f6306 100644
+index ad40c4c8..a386107e 100644
 --- a/esp32/components/muse/muse_chat.h
 +++ b/esp32/components/muse/muse_chat.h
-@@ -198,9 +198,10 @@ void muse_hatch_text_cancel(void);
+@@ -248,9 +248,10 @@ void muse_chat_text_cancel(void);
  
  /*
   * Stack-chan: for the voice task, while idle. True if a stackchan.say was
 - * waiting (stackchan_say_take); it then starts a turn of its own that speaks
 + * waiting (stackchan_say_take_kind); it then starts a turn of its own that speaks
-  * that text, played like any reply (muse_hatch_turn_event and the rest),
+  * that text, played like any reply (muse_chat_turn_event and the rest),
 - * without posting anything to the chat.
 + * without posting anything to the chat. An ask (a double tap) instead posts
 + * the text to the chat and plays Muse's reply the same way.
   */
- bool muse_hatch_say_begin(void);
+ bool muse_chat_say_begin(void);
  
 diff --git a/esp32/components/muse/muse_chat_session.cpp b/esp32/components/muse/muse_chat_session.cpp
-index 7391756..faee1dc 100644
+index 339f0cdb..21e63924 100644
 --- a/esp32/components/muse/muse_chat_session.cpp
 +++ b/esp32/components/muse/muse_chat_session.cpp
-@@ -149,6 +149,8 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
+@@ -169,6 +169,8 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
  #define TURN_CAP_US (180 * 1000000LL)
  #define SETTLE_US (3 * 1000000LL)          /* quiet period that ends a turn */
  #define BUSY_HOLD_US (20 * 1000000LL)      /* how long a busy agent keeps it open */
@@ -28,16 +28,16 @@ index 7391756..faee1dc 100644
  #define TEXT_REPLY_TIMEOUT_US (5 * 60 * 1000000LL)   /* typed turns: agents can work a while */
  #define TEXT_TURN_CAP_US (15 * 60 * 1000000LL)
  #define TEXT_BUSY_HOLD_US (5 * 60 * 1000000LL)
-@@ -169,7 +171,7 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
- /* ---- Voice task <-> session task ---- */
- 
- enum cmd_type_t : uint8_t {
--    CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION, CMD_SAY,
-+    CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION, CMD_SAY, CMD_ASK,
+@@ -193,7 +195,7 @@ enum cmd_type_t : uint8_t {
+ #if CONFIG_MUSE_BOARD_WXM_WG1200
+     CMD_UI_TEXT,
+ #endif
+-    CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION, CMD_SAY,
++    CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION, CMD_SAY, CMD_ASK,
  #if CONFIG_MUSE_PHOTO_NOTES
      CMD_PHOTO,
  #endif
-@@ -178,7 +180,7 @@ enum cmd_type_t : uint8_t {
+@@ -205,7 +207,7 @@ enum cmd_type_t : uint8_t {
  struct cmd_t {
      cmd_type_t type;
      uint32_t gen;
@@ -46,7 +46,7 @@ index 7391756..faee1dc 100644
  #if CONFIG_MUSE_PHOTO_NOTES
      size_t len = 0;          /* CMD_PHOTO: the base64's length */
  #endif
-@@ -296,6 +298,8 @@ struct turn_t {
+@@ -365,6 +367,8 @@ struct turn_t {
      int nmsgs;
      bool agent_busy;
      bool local;              /* stackchan.say: nothing from the chat belongs to it */
@@ -55,7 +55,7 @@ index 7391756..faee1dc 100644
      /* TTS */
      int tts_msg;             /* message being fetched (or shown, speaker off), or -1 */
      bool silent;             /* speaker off: tts_msg is paced by silence, not fetched */
-@@ -1135,6 +1139,10 @@ static void turn_finish(void)
+@@ -1533,6 +1537,10 @@ static void turn_finish(void)
                              "Check the Muse app before answering again.");
          s_option_sending = false;
      }
@@ -64,9 +64,9 @@ index 7391756..faee1dc 100644
 +        s_turn.ask = false;
 +    }
      turn_reset_streams();
-     s_turn.phase = P_IDLE;
-     s_turn.dict_id = s_turn.chat_id = 0;
-@@ -2242,6 +2250,42 @@ static void say_begin(uint32_t gen, const char *text)
+     for (int i = 0; i < s_turn.nheld; i++) {   /* a turn ended before its ack: what waited for it goes */
+         cJSON_Delete(s_turn.held[i]);
+@@ -3330,6 +3338,42 @@ static void say_begin(uint32_t gen, const char *text)
      ESP_LOGI(TAG, "stackchan.say: %u bytes", (unsigned)m.len);
  }
  
@@ -108,20 +108,33 @@ index 7391756..faee1dc 100644
 +
  /* ---- Turn: speech ---- */
  
- static void start_tts(void)
-@@ -2270,7 +2314,31 @@ static void start_tts(void)
-          * and finishes the message once it's drained.
+ #if CONFIG_MUSE_BOARD_WXM_WG1200
+@@ -3359,10 +3403,10 @@ extern "C" void muse_tts_set_provider(const muse_tts_provider_t *provider)
+ 
+ /* Asks the provider to speak message i. True if it took it: the MP3 state is
+  * reset for decode(), which tts_pump() feeds. */
+-static bool tts_speak(int i)
++static bool tts_speak(int i, const char *speech)
+ {
+     const muse_tts_provider_t *tts = s_tts.load();
+-    const char *text = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
++    const char *text = speech ? speech : s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
+     s_turn.spoken = false;
+     if (!tts || !text || !text[0] || !tts->start(text)) {
+         return false;
+@@ -3472,6 +3516,31 @@ static void start_tts(void)
+          * Otherwise, or if the provider declines, silence in place of speech
+          * paces the captions and ends the turn.
           */
-         s_turn.sc_tts = false;
--        if (s_turn.texts && s_turn.texts[i * TEXT_MAX] && s_turn.mp3 && stackchan_tts_begin(s_turn.texts + i * TEXT_MAX)) {
-+        const char *speech = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
++        const char *speech = nullptr;   /* what to speak instead of the message's own text */
 +        static char quoted[TEXT_MAX];   /* the start_tts caller is the one session task */
-+        if (s_turn.ask && !s_turn.local && speech) {
++        const char *own = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
++        if (s_turn.ask && !s_turn.local && own && own[0]) {
 +            if (s_turn.ask_spoke) {   /* already answered: not twice */
 +                m.tts = TTS_FINISHED;
 +                continue;
 +            }
-+            if (!strstr(speech, "\xE3\x80\x8C")) {   /* no 「 in it */
++            if (!strstr(own, "\xE3\x80\x8C")) {   /* no 「 in it */
 +                bool quoted_elsewhere = false;
 +                for (int j = 0; j < s_turn.nmsgs && s_turn.texts; j++) {
 +                    quoted_elsewhere |= j != i && s_turn.msgs[j].len && strstr(s_turn.texts + j * TEXT_MAX, "\xE3\x80\x8C");
@@ -133,27 +146,35 @@ index 7391756..faee1dc 100644
 +                if (now_us() - s_turn.last_content_us < ASK_HOLD_US) {
 +                    return;   /* a message with 「」 may follow */
 +                }
-+            } else if (stackchan_quoted_speech(speech, quoted, sizeof(quoted))) {
++            } else if (stackchan_quoted_speech(own, quoted, sizeof(quoted))) {
 +                speech = quoted;   /* the captions keep the whole reply */
 +            }
 +            s_turn.ask_spoke = true;
 +        }
-+        if (speech && speech[0] && s_turn.mp3 && stackchan_tts_begin(speech)) {
-             m.pcm_start = s_turn.pcm_out;
-             m.pcm_frames = 0;
-             m.tts = TTS_ACTIVE;
-@@ -2473,6 +2541,10 @@ static void check_turn(void)
+         m.pcm_start = s_turn.pcm_out;
+         m.tts = TTS_ACTIVE;
+         s_turn.tts_msg = i;
+@@ -3481,7 +3550,7 @@ static void start_tts(void)
+ #if CONFIG_MUSE_BOARD_WXM_WG1200
+         voiced = voiced && !s_turn.ui_text;
+ #endif
+-        if (voiced && tts_speak(i)) {
++        if (voiced && tts_speak(i, speech)) {
+             ESP_LOGI(TAG, "speaking message %s (%u chars)", m.id, (unsigned)m.len);
+         } else {
+             pace_shown(m, i);
+@@ -3682,6 +3751,10 @@ static void check_turn(void)
          turn_done(complete && !s_turn.agent_busy);
          return;
      }
-+    if (!s_turn.nmsgs && s_turn.ask && t - s_turn.chat_us > ASK_TIMEOUT_US) {
++    if (!ours && s_turn.ask && t - s_turn.chat_us > ASK_TIMEOUT_US) {
 +        ask_fallback();
 +        return;
 +    }
-     if (!s_turn.nmsgs) {
+     if (!ours) {
          /* Muse says it's still on it: say so, and play its reply when it comes. */
          if (!text && s_turn.acked && s_turn.agent_busy && s_incoming_used && t - s_turn.chat_us > DETACH_US) {
-@@ -2497,7 +2569,7 @@ static void check_turn(void)
+@@ -3706,7 +3779,7 @@ static void check_turn(void)
      ESP_LOGI(TAG, "turn done: %d message(s) in %.1fs", s_turn.nmsgs, (t - s_turn.start_us) / 1e6);
      log_marks();
      /* Still working (or told so): its next message comes in the background. */
@@ -162,7 +183,7 @@ index 7391756..faee1dc 100644
      turn_done(true);
      if (more) {
          pending_arm();
-@@ -2815,6 +2887,14 @@ static void handle(const cmd_t &cmd)
+@@ -4626,6 +4699,14 @@ static void handle(const cmd_t &cmd)
          }
          free(cmd.text);
          break;
@@ -177,7 +198,7 @@ index 7391756..faee1dc 100644
  #if CONFIG_MUSE_PHOTO_NOTES
      case CMD_PHOTO:
          photo_attach(cmd.text, cmd.len, cmd.gen);
-@@ -3200,16 +3280,18 @@ extern "C" bool muse_hatch_say_begin(void)
+@@ -5193,16 +5274,18 @@ extern "C" bool muse_chat_say_begin(void)
      if (!s_cmds) {
          return false;
      }

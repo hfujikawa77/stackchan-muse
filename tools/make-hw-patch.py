@@ -18,7 +18,7 @@ def sub1(s, old, new):
 
 
 def cmake(s):
-    return sub1(s, "    stackchan_tts\n    nvs_flash\n", "    stackchan_tts\n    stackchan_hw\n    nvs_flash\n")
+    return sub1(s, "set(GADGET_REQUIRES\n    stackchan_tts\n", "set(GADGET_REQUIRES\n    stackchan_tts\n    stackchan_hw\n")
 
 
 def noise(s):
@@ -58,8 +58,10 @@ def noise(s):
         '                    "Give spin to turn the head full circles instead; it replies at once and comes back to where it was.",\n'
         '                    nullptr, pose);\n'
         '    }\n')
-    return sub1(s, '#if CONFIG_HOMEHUB_TUNNEL\n    add_command(commands, "device.discover",',
-                cmds + '#if CONFIG_HOMEHUB_TUNNEL\n    add_command(commands, "device.discover",')
+    anchor = ('#if CONFIG_HOMEHUB_TUNNEL && !CONFIG_MUSE_GADGET_BLE_STANDALONE\n'
+              '    // Offered only where app.c handles it: a BLE-only gadget has no network to scan.\n'
+              '    add_command(commands, "device.discover",')
+    return sub1(s, anchor, cmds + anchor)
 
 
 HANDLER = r'''/* stackchan.led / stackchan.servo: quick, so they run right here on the session task. */
@@ -155,8 +157,9 @@ def app(s):
              '        return stackchan_command(command, params);\n'
              '    }\n'
              '    if (strcmp(command, "device.list_vms") == 0) {\n')
-    return sub1(s, "#if CONFIG_HOMEHUB_VOICE\n    voice_init();\n#endif\n",
-                "#if CONFIG_HOMEHUB_VOICE\n    voice_init();\n#endif\n    stackchan_hw_init();\n")
+    # The main start-up path: voice_init() twice in the file, this one after the SHTC3 init.
+    anchor = "    waveshare_154g_shtc3_init();\n#endif\n#if CONFIG_HOMEHUB_VOICE\n    voice_init();\n#endif\n"
+    return sub1(s, anchor, anchor + "    stackchan_hw_init();\n")
 
 
 WIFI_CONSOLE = r"""/* stackchan-muse: Wi-Fi from a PC over the serial console, for when the phone can't.
@@ -275,12 +278,12 @@ def muse_ui(s):
 
 def muse_audio(s):
     s = sub1(s, '#include "muse_settings.h"\n', '#include "muse_settings.h"\n#include "stackchan_hw.h"\n')
-    # The speaker loop: the chunk size line, then the stereo copy (newer SDKs set `mute`
-    # between them, inside the loop).
-    old = ("        size_t n = frames > MUSE_AUDIO_CHUNK ? MUSE_AUDIO_CHUNK : frames;\n"
+    # The speaker loop (muse_audio_write_chained): the chunk size line, then the stereo copy
+    # (the chunk is sized by muse_audio_tx_note_begin in newer SDKs).
+    old = ("        size_t n = muse_audio_tx_note_begin(frames > MUSE_AUDIO_CHUNK ? MUSE_AUDIO_CHUNK : frames);\n"
            "        for (size_t i = 0; i < n; i++) {\n"
            "            s_out_stereo[2 * i] = mute")
-    new = ("        size_t n = frames > MUSE_AUDIO_CHUNK ? MUSE_AUDIO_CHUNK : frames;\n"
+    new = ("        size_t n = muse_audio_tx_note_begin(frames > MUSE_AUDIO_CHUNK ? MUSE_AUDIO_CHUNK : frames);\n"
            "        stackchan_hw_audio_level(muse_audio_level(mono, n));   /* speech animation */\n"
            "        for (size_t i = 0; i < n; i++) {\n"
            "            s_out_stereo[2 * i] = mute")
@@ -292,8 +295,8 @@ def muse_state(s):
     s = sub1(s, "void muse_state_init(void)\n{\n",
              "void muse_state_init(void)\n{\n"
              "    stackchan_hw_set_pet_callback(muse_state_make_happy);   /* head pats make the face happy */\n")
-    return sub1(s, "    s_mode_since_us = esp_timer_get_time();\n    s_mode = mode;\n}",
-                "    s_mode_since_us = esp_timer_get_time();\n    s_mode = mode;\n"
+    return sub1(s, "    s_mode_since_us = esp_timer_get_time();\n    s_mode = mode;\n    muse_perf_mode(mode);\n}",
+                "    s_mode_since_us = esp_timer_get_time();\n    s_mode = mode;\n    muse_perf_mode(mode);\n"
                 "    stackchan_hw_ui_mode((int)mode);   /* LEDs for listening / thinking */\n}")
 
 

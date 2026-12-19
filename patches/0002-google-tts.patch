@@ -1,125 +1,94 @@
 diff --git a/esp32/components/muse/CMakeLists.txt b/esp32/components/muse/CMakeLists.txt
-index fa78944..43c80de 100644
+index 3c57bd30..0a6d8a0b 100644
 --- a/esp32/components/muse/CMakeLists.txt
 +++ b/esp32/components/muse/CMakeLists.txt
-@@ -282,7 +282,7 @@ set(muse_priv_requires
-     # The Sticky's microSD (CONFIG_MUSE_STICKY_SD). Requirements are resolved
-     # before Kconfig values exist, so these can't depend on it; only the code does.
-     fatfs esp_driver_sdspi sdmmc)
+@@ -416,7 +416,7 @@ set(muse_priv_requires
+ if(IDF_TARGET STREQUAL "esp32s3")
+     list(APPEND muse_priv_requires esp_driver_touch_sens)
+ endif()
 -list(APPEND muse_priv_requires camera)
 +list(APPEND muse_priv_requires camera stackchan_tts)
  # The P4 camera's JPEG encoder; Kconfig is not loaded yet when requirements expand.
  if(IDF_TARGET STREQUAL "esp32p4")
      list(APPEND muse_priv_requires esp_driver_jpeg)
+diff --git a/esp32/components/muse/muse_app.c b/esp32/components/muse/muse_app.c
+index 41738940..15537254 100644
+--- a/esp32/components/muse/muse_app.c
++++ b/esp32/components/muse/muse_app.c
+@@ -36,6 +36,8 @@
+ #include "muse_board.h"
+ #include "muse_ble.h"
+ #include "muse_chat.h"
++#include "muse_tts.h"
++#include "stackchan_tts.h"
+ #include "muse_input.h"
+ #include "muse_passcode.h"
+ #include "muse_settings.h"
+@@ -56,6 +58,19 @@
+ 
+ static const char *TAG = "muse";
+ 
++/* Stack-chan: replies are spoken through Google Cloud TTS (stackchan_tts), as the SDK's
++ * muse_tts.h provider. */
++static muse_tts_state_t stackchan_tts_state(void)
++{
++    return (muse_tts_state_t)stackchan_tts_provider_state();
++}
++static const muse_tts_provider_t s_stackchan_tts = {
++    .start = stackchan_tts_provider_start,
++    .read = stackchan_tts_provider_read,
++    .state = stackchan_tts_state,
++    .cancel = stackchan_tts_provider_cancel,
++};
++
+ /* A speaker change the gadget didn't make
+  * shows at once (muse_ui.c's volume_watch), so a dark panel lights for it. */
+ static void wake_for_outside_volume(void)
+@@ -185,6 +200,7 @@ void muse_app_run(const muse_board_t *board)
+     }
+ 
+     muse_f2_boot();   /* the F2 flash check, when armed (muse_f2.h) */
++    muse_tts_set_provider(&s_stackchan_tts);
+     muse_chat_start();
+     /* Home Link owns the radios; these just hand it the saved settings. */
+     muse_wifi_apply();
 diff --git a/esp32/components/muse/muse_chat_session.cpp b/esp32/components/muse/muse_chat_session.cpp
-index 0e2a409..ba232ba 100644
+index f5469aa7..3375c44a 100644
 --- a/esp32/components/muse/muse_chat_session.cpp
 +++ b/esp32/components/muse/muse_chat_session.cpp
-@@ -79,6 +79,7 @@ extern "C" {
+@@ -82,6 +82,7 @@ extern "C" {
  #include "muse_account_api.h"
  #include "muse_link.h"
  #include "muse_settings.h"
 +#include "stackchan_tts.h"
+ #include "muse_state.h"
  #include "muse_wifi.h"
  }
- #include "muse_chat_priv.h"
-@@ -300,6 +301,8 @@ struct turn_t {
-     uint8_t *mp3;            /* MP3_BUF */
-     size_t mp3_len;
-     bool mp3_ended;
-+    bool sc_tts;             /* MP3 is arriving from stackchan_tts */
-+    int64_t sc_t0;           /* when that request started */
-     mp3dec_t dec;
-     resampler_t down;
-     int kbps;
-@@ -1208,6 +1211,7 @@ static void turn_begin(uint32_t gen)
+@@ -1663,6 +1664,7 @@ static void turn_begin(uint32_t gen)
      if (!turn_start(gen, false)) {
          return;
      }
 +    stackchan_tts_prewarm();   /* TLS to Google while the user is still talking */
      if (VOICE_NOTE) {
-         if (!open_note()) {
-             disconnect("chat open failed");
-@@ -2238,6 +2242,24 @@ static void start_tts(void)
-          * end. decode() plays it at the speaker's volume, captions following,
-          * and finishes the message once it's drained.
-          */
-+        s_turn.sc_tts = false;
-+        if (s_turn.texts && s_turn.texts[i * TEXT_MAX] && s_turn.mp3 && stackchan_tts_begin(s_turn.texts + i * TEXT_MAX)) {
-+            m.pcm_start = s_turn.pcm_out;
-+            m.pcm_frames = 0;
-+            m.tts = TTS_ACTIVE;
-+            s_turn.tts_msg = i;
-+            s_turn.silent = false;
-+            s_turn.mp3_len = 0;
-+            s_turn.mp3_ended = false;
-+            s_turn.kbps = 0;
-+            s_turn.down_rate = 0;
-+            mp3dec_init(&s_turn.dec);
-+            s_turn.sc_tts = true;
-+            s_turn.sc_t0 = now_us();
-+            ESP_LOGI(TAG, "speaking message %s via Google TTS (%u chars)", m.id, (unsigned)m.len);
-+            show_reply_start(m);
-+            return;
-+        }
-         m.pcm_start = s_turn.pcm_out;
-         /* The reply and its captions advance together across all retained text. */
-         size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
-@@ -2302,6 +2324,37 @@ static void decode(void)
-     if (s_turn.tts_msg < 0) {
-         return;
-     }
-+    if (s_turn.sc_tts && !s_turn.silent) {
-+        bool ended = false, failed = false;
-+        while (s_turn.mp3_len < MP3_BUF) {
-+            size_t room = MP3_BUF - s_turn.mp3_len;
-+            size_t n = stackchan_tts_read(s_turn.mp3 + s_turn.mp3_len, room < 4096 ? room : 4096, &ended, &failed);
-+            if (!n) {
-+                break;
-+            }
-+            mark(M_MP3);
-+            s_turn.mp3_len += n;
-+        }
-+        if (!ended && !s_turn.mp3_len && !s_turn.down_rate && now_us() - s_turn.sc_t0 > 12000000) {
-+            ended = true;   /* no audio in 12 s: give up rather than leave the turn thinking */
-+            failed = true;
-+        }
-+        if (ended) {
-+            s_turn.sc_tts = false;
-+            if (failed && !s_turn.mp3_len && !s_turn.down_rate) {
-+                /* TTS failed before any audio: show the text at reading pace instead. */
-+                msg_t &fm = s_turn.msgs[s_turn.tts_msg];
-+                size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + s_turn.tts_msg * TEXT_MAX) : fm.len;
-+                fm.pcm_start = s_turn.pcm_out;
-+                fm.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
-+                s_turn.silent = true;
-+                ESP_LOGW(TAG, "Google TTS failed, showing text only");
-+                pace_silently();
-+                return;
-+            }
-+            s_turn.mp3_ended = true;
-+        }
-+    }
-     if (s_turn.silent) {
-         pace_silently();
-         return;
+         char node[MUSE_NOTE_HEAD_MAX];
+         if (!muse_chat_node_field(node, sizeof(node), muse_chat_node_id())) {
 diff --git a/esp32/main/CMakeLists.txt b/esp32/main/CMakeLists.txt
-index dbce4ba..cbe1c58 100644
+index d8a6283b..14fbcab0 100644
 --- a/esp32/main/CMakeLists.txt
 +++ b/esp32/main/CMakeLists.txt
-@@ -56,6 +56,7 @@ if(CONFIG_GADGET_SDK_TOKEN_CONSOLE)
+@@ -74,6 +74,7 @@ if(CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE)
  endif()
  
  set(GADGET_REQUIRES
 +    stackchan_tts
+     muse_wakeword   # empty unless MUSE_WAKEWORD_ENABLE (wake_word.c)
      nvs_flash
      network_proxy
-     esp_wifi
 diff --git a/esp32/main/sdk_token_console.c b/esp32/main/sdk_token_console.c
-index 0a958c0..dea5282 100644
+index 3959f58a..355e3f00 100644
 --- a/esp32/main/sdk_token_console.c
 +++ b/esp32/main/sdk_token_console.c
-@@ -30,6 +30,7 @@
+@@ -37,6 +37,7 @@
  
  #include "esp_wifi.h"
  #include "identity.h"
@@ -127,12 +96,12 @@ index 0a958c0..dea5282 100644
  #include "wifi_known.h"
  #include "wifi_mgr.h"
  #include "network_proxy_tls.h"
-@@ -112,6 +113,7 @@ done:
+@@ -126,6 +127,7 @@ done:
  }
  
  bool sdk_token_console_command(const char *line) {
 +    if (stackchan_tts_console_command(line)) return true;
-     if (proxy_command(line)) return true;
-     if (strncmp(line, COMMAND, strlen(COMMAND)) != 0) return false;
-     const char *token = line + strlen(COMMAND);
+ #if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+     if (pair_confirm_console_command(line)) return true;   // test rigs (dev builds only)
+ #endif
 

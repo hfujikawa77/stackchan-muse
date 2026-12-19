@@ -22,17 +22,16 @@ def sub1(s, old, new):
 # ---- Muse voice session: a turn of its own for a say, played like a reply ----
 
 edit("components/muse/muse_chat.h", lambda s: sub1(s,
-    "void muse_hatch_text_turn(char *text);\nvoid muse_hatch_text_cancel(void);\n",
-    """void muse_hatch_text_turn(char *text);
-void muse_hatch_text_cancel(void);
+    "void muse_chat_text_cancel(void);\n",
+    """void muse_chat_text_cancel(void);
 
 /*
  * Stack-chan: for the voice task, while idle. True if a stackchan.say was
  * waiting (stackchan_say_take); it then starts a turn of its own that speaks
- * that text, played like any reply (muse_hatch_turn_event and the rest),
+ * that text, played like any reply (muse_chat_turn_event and the rest),
  * without posting anything to the chat.
  */
-bool muse_hatch_say_begin(void);
+bool muse_chat_say_begin(void);
 """))
 
 def sub_any(s, pairs):
@@ -93,8 +92,8 @@ static void say_begin(uint32_t gen, const char *text)
 
 /* ---- Turn: speech ---- */
 """)
-    s = sub1(s, "    case CMD_WAKE:   /* only ends hatch_task's resting wait */\n        break;\n",
-"""    case CMD_WAKE:   /* only ends hatch_task's resting wait */
+    s = sub1(s, "    case CMD_WAKE:   /* only ends chat_task's resting wait */\n        break;\n",
+"""    case CMD_WAKE:   /* only ends chat_task's resting wait */
         break;
     case CMD_SAY:
         if (cmd.gen == s_gen.load()) {
@@ -103,13 +102,13 @@ static void say_begin(uint32_t gen, const char *text)
         free(cmd.text);
         break;
 """)
-    s = sub1(s, "extern \"C\" void muse_hatch_text_cancel(void)\n{\n    post(CMD_TEXT_CANCEL, 0);\n}\n",
-"""extern "C" void muse_hatch_text_cancel(void)
+    s = sub1(s, "extern \"C\" void muse_chat_text_cancel(void)\n{\n    post(CMD_TEXT_CANCEL, 0);\n}\n",
+"""extern "C" void muse_chat_text_cancel(void)
 {
     post(CMD_TEXT_CANCEL, 0);
 }
 
-extern "C" bool muse_hatch_say_begin(void)
+extern "C" bool muse_chat_say_begin(void)
 {
     if (!s_cmds) {
         return false;
@@ -143,20 +142,35 @@ def voice(s):
         ("            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !muse_wakeword_enabled();\n",
          "            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !muse_wakeword_enabled()\n"
          "                        && !stackchan_say_waiting();\n"),
+        ("            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !client_playing() &&\n"
+         "                        !muse_wakeword_enabled();\n",
+         "            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !client_playing() &&\n"
+         "                        !muse_wakeword_enabled() && !stackchan_say_waiting();\n"),
     ])
-    # hatch_reply() takes the caption to show until the reply in newer SDKs.
-    reply_call = "hatch_reply(&delivered, \"\")" if "static bool hatch_reply(bool *delivered, const char *opening)" in s \
-        else "hatch_reply(&delivered)"
-    # Play it when idle, a press first.
-    s = sub1(s, "            /* The 20 ms read paces this loop. */\n            idle_capture();\n",
-"""#if CONFIG_MUSE_HATCH
+    # chat_reply() (once hatch_reply()) takes the caption to show until the reply, and in newer
+    # SDKs whether the call is a voice note's.
+    if "static bool chat_reply(bool *delivered, const char *opening, bool note)" in s:
+        reply_call = "chat_reply(&delivered, \"\", false)"
+    elif "static bool hatch_reply(bool *delivered, const char *opening)" in s:
+        reply_call = "hatch_reply(&delivered, \"\")"
+    else:
+        reply_call = "hatch_reply(&delivered)"
+    # Play it when idle, a press first. Newer SDKs: the idle loop calls idle_capture(false), and a
+    # late reply is played with claim_audio() and s_wifi_turn set, which a say needs just the same.
+    capture_new = "            /* The 20 ms read paces this loop. */\n            idle_capture(false);\n"
+    capture_old = "            /* The 20 ms read paces this loop. */\n            idle_capture();\n"
+    capture = capture_new if s.count(capture_new) == 1 else capture_old
+    claim = ("                claim_audio(true);\n                atomic_store(&s_wifi_turn, true);\n"
+             if "static void claim_audio(" in s else "")
+    s = sub1(s, capture,
+"""#if CONFIG_MUSE_VOICE_SESSION
             muse_input_event_t say_next;
-            if (stackchan_say_waiting() && xQueuePeek(s_queue, &say_next, 0) != pdTRUE && muse_hatch_say_begin()) {
+            if (stackchan_say_waiting() && xQueuePeek(s_queue, &say_next, 0) != pdTRUE && muse_chat_say_begin()) {
                 /* stackchan.say: light the screen and speak it like a reply. */
                 bool delivered;
                 muse_state_set_asleep(false);
                 muse_wifi_power(MUSE_WIFI_FULL);
-                pending_down = REPLY_CALL;
+CLAIM                pending_down = REPLY_CALL;
                 pre_reset();
                 if (!pending_down && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
                     muse_state_make_happy();
@@ -165,9 +179,7 @@ def voice(s):
                 continue;
             }
 #endif
-            /* The 20 ms read paces this loop. */
-            idle_capture();
-""".replace("REPLY_CALL", reply_call))
+""".replace("REPLY_CALL", reply_call).replace("CLAIM", claim) + capture)
     # A post wakes a resting loop.
     s = sub1(s, "esp_err_t muse_voice_start(QueueHandle_t queue)\n{\n    s_queue = queue;\n",
              "esp_err_t muse_voice_start(QueueHandle_t queue)\n{\n    s_queue = queue;\n"
@@ -179,7 +191,7 @@ edit("components/muse/muse_voice.c", voice)
 
 edit("main/noise_control.cpp", lambda s: sub1(s,
     "#if CONFIG_HOMEHUB_VOICE\n    cJSON *volume_optional = cJSON_CreateObject();\n",
-"""#if CONFIG_MUSE_HATCH
+"""#if CONFIG_MUSE_VOICE_SESSION
     cJSON *say_required = cJSON_CreateObject();
     cJSON_AddItemToObject(say_required, "text",
                           string_param("What to say, up to 1023 bytes (longer is cut)."));
@@ -198,7 +210,7 @@ def app(s):
     s = sub1(s, "#if CONFIG_MUSE_ENABLED\n#include \"muse_glue.h\"\n",
              "#include \"stackchan_tts.h\"\n#if CONFIG_MUSE_ENABLED\n#include \"muse_glue.h\"\n")
     s = sub1(s, "#if CONFIG_HOMEHUB_VOICE\n    if (strcmp(command, \"voice.configure\") == 0) {\n",
-"""#if CONFIG_MUSE_HATCH
+"""#if CONFIG_MUSE_VOICE_SESSION
     if (strcmp(command, "stackchan.say") == 0) {
         cJSON *text = cJSON_GetObjectItem(params, "text");
         if (!cJSON_IsString(text) || !text->valuestring || !text->valuestring[0]) {

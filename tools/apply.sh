@@ -1,10 +1,32 @@
 #!/usr/bin/env bash
-# このリポジトリの内容を muse-gadget-sdk のクローンへ反映する（冪等）。
+# このリポジトリの内容を muse-gadget-sdk のクローンへ反映する（何度実行しても同じ結果）。
+#
+# SDK は $SDK_REF（既定 stackchan/base）のブランチで使う。これは上流の PR #513（3D アバター）に
+# 上流 main をマージしたもので、SDK クローンの origin から取る（README の「SDK のブランチ」）。
+# 毎回このブランチの先頭へ戻してから、components・sdkconfig・patches/ を入れ直すので、
+# パッチが書き換わっても、前回の適用の名残で失敗しない。
+# **SDK クローンのうち、ブランチの内容と違う変更（tracked の編集、esp32/ 以下の未追跡ファイル）は消える。**
+# このためのビルド専用のクローンで使うこと。
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SDK_DIR="${SDK_DIR:-$HERE/../muse-gadget-sdk}"
+SDK_REF="${SDK_REF:-stackchan/base}"
 ESP="$SDK_DIR/esp32"
 [ -d "$ESP" ] || { echo "SDK not found: $ESP (set SDK_DIR)" >&2; exit 2; }
+
+# SDK をブランチの先頭へ。origin にあればそれを取り込み、なければ手元の同名ブランチを使う。
+git -C "$SDK_DIR" fetch -q origin "+refs/heads/$SDK_REF:refs/remotes/origin/$SDK_REF" 2>/dev/null || true
+if git -C "$SDK_DIR" rev-parse -q --verify "refs/remotes/origin/$SDK_REF" >/dev/null; then
+  target="origin/$SDK_REF"
+elif git -C "$SDK_DIR" rev-parse -q --verify "refs/heads/$SDK_REF" >/dev/null; then
+  target="$SDK_REF"
+else
+  echo "SDK branch not found: $SDK_REF (origin に無く、手元にも無い。README の「SDK のブランチ」を参照)" >&2
+  exit 3
+fi
+git -C "$SDK_DIR" checkout -q -f -B "$SDK_REF" "$target"
+git -C "$SDK_DIR" clean -fdq -- esp32
+echo "sdk: $SDK_REF at $(git -C "$SDK_DIR" rev-parse --short HEAD)"
 
 # アバター（上流では gitignore 対象）
 if [ -f "$HERE/avatar/muse_pixel.c" ]; then
@@ -24,30 +46,9 @@ done
 cp "$HERE/sdkconfig.stackchan" "$ESP/devices/sdkconfig.stackchan"
 echo "sdkconfig: copied"
 
-# 3D アバターの素材（上流 PR #513 の muse3d.bin。パッチ 0000 が埋め込む）。Jollybot の絵なので
-# このリポジトリには入れず、PR の固定コミットから取って SHA-256 を確かめる（#16）。
-MUSE3D_URL="https://raw.githubusercontent.com/gpulkitg/muse-gadget-sdk/f34ff31eaf87d32433ddec49fbe98306e1804df2/esp32/avatar/3d/muse3d.bin"
-MUSE3D_SHA256="36427c5dde3ba11ad080318ccc010d4a635c8e0e9afb987bc2dddd1f53918cda"
-MUSE3D="$ESP/avatar/3d/muse3d.bin"
-if ! echo "$MUSE3D_SHA256  $MUSE3D" | sha256sum -c --status 2>/dev/null; then
-  mkdir -p "$(dirname "$MUSE3D")"
-  curl -fsSL -o "$MUSE3D.tmp" "$MUSE3D_URL"
-  echo "$MUSE3D_SHA256  $MUSE3D.tmp" | sha256sum -c --status || { rm -f "$MUSE3D.tmp"; echo "muse3d.bin: SHA-256 mismatch" >&2; exit 3; }
-  mv "$MUSE3D.tmp" "$MUSE3D"
-  echo "muse3d.bin: fetched"
-fi
-
-# パッチ（適用済みならスキップ）
-# パッチは重なる（0003 は 0002 と同じファイルを触る）ので、適用済みのものを後ろから外してから、前から入れ直す。
+# パッチ（番号順。ブランチの先頭に対して当てるので、毎回すべて当たる）
 shopt -s nullglob
-patches=("$HERE"/patches/*.patch)
-for ((i=${#patches[@]}-1; i>=0; i--)); do
-  p="${patches[$i]}"
-  if git -C "$SDK_DIR" apply --reverse --check "$p" >/dev/null 2>&1; then
-    git -C "$SDK_DIR" apply --reverse "$p"
-  fi
-done
-for p in "${patches[@]}"; do
+for p in "$HERE"/patches/*.patch; do
   git -C "$SDK_DIR" apply "$p"
   echo "patch: applied $(basename "$p")"
 done

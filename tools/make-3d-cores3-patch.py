@@ -271,9 +271,13 @@ static void fx_effects_tick(muse_mode_t mode, float happy, bool visible)
 def ui(s):
     # Hearts while happy, after the frame's avatar update.
     s = sub1(s, "static void frame_tick(lv_timer_t *timer)\n{\n", HEARTS_SRC + "\nstatic void frame_tick(lv_timer_t *timer)\n{\n")
-    s = sub1(s, "        if (s_was_visible) update_cached_avatar(mode, &pose, !was_visible);\n",
-             "        if (s_was_visible) update_cached_avatar(mode, &pose, !was_visible);\n"
-             "        fx_effects_tick(mode, pose.happy, s_was_visible);   /* stackchan-muse: hearts, sparkles, waves */\n")
+    # update_cached_avatar() lost its `mode` argument in newer SDKs; `mode` is still the frame's.
+    for call in ("update_cached_avatar(&pose, !was_visible);", "update_cached_avatar(mode, &pose, !was_visible);"):
+        line = "        if (s_was_visible) %s\n" % call
+        if s.count(line) == 1:
+            break
+    s = sub1(s, line,
+             line + "        fx_effects_tick(mode, pose.happy, s_was_visible);   /* stackchan-muse: hearts, sparkles, waves */\n")
     # muse_lcd_bands.h needs esp_lv_adapter.h, which a board drawing through esp_lvgl_port
     # does not have: declare just the three counters there.
     return sub1(s, '#include "boards/muse_lcd_bands.h"\n',

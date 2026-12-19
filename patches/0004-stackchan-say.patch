@@ -1,36 +1,36 @@
 diff --git a/esp32/components/muse/muse_chat.h b/esp32/components/muse/muse_chat.h
-index 2508584..e082c1c 100644
+index f70b9220..ad40c4c8 100644
 --- a/esp32/components/muse/muse_chat.h
 +++ b/esp32/components/muse/muse_chat.h
-@@ -196,6 +196,14 @@ size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms
- void muse_hatch_text_turn(char *text);
- void muse_hatch_text_cancel(void);
+@@ -246,6 +246,14 @@ void muse_chat_ui_text_turn(char *text);
+ #endif
+ void muse_chat_text_cancel(void);
  
 +/*
 + * Stack-chan: for the voice task, while idle. True if a stackchan.say was
 + * waiting (stackchan_say_take); it then starts a turn of its own that speaks
-+ * that text, played like any reply (muse_hatch_turn_event and the rest),
++ * that text, played like any reply (muse_chat_turn_event and the rest),
 + * without posting anything to the chat.
 + */
-+bool muse_hatch_say_begin(void);
++bool muse_chat_say_begin(void);
 +
  /*
   * Prints one "@chat" line per call (more if `text` is long): the type, then the
   * printf-style `fields` (JSON members, or NULL), then `text` escaped (or none).
 diff --git a/esp32/components/muse/muse_chat_session.cpp b/esp32/components/muse/muse_chat_session.cpp
-index ba232ba..7391756 100644
+index 3375c44a..339f0cdb 100644
 --- a/esp32/components/muse/muse_chat_session.cpp
 +++ b/esp32/components/muse/muse_chat_session.cpp
-@@ -169,7 +169,7 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
- /* ---- Voice task <-> session task ---- */
- 
- enum cmd_type_t : uint8_t {
--    CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION,
-+    CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION, CMD_SAY,
+@@ -193,7 +193,7 @@ enum cmd_type_t : uint8_t {
+ #if CONFIG_MUSE_BOARD_WXM_WG1200
+     CMD_UI_TEXT,
+ #endif
+-    CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION,
++    CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION, CMD_SAY,
  #if CONFIG_MUSE_PHOTO_NOTES
      CMD_PHOTO,
  #endif
-@@ -178,7 +178,7 @@ enum cmd_type_t : uint8_t {
+@@ -205,7 +205,7 @@ enum cmd_type_t : uint8_t {
  struct cmd_t {
      cmd_type_t type;
      uint32_t gen;
@@ -39,7 +39,7 @@ index ba232ba..7391756 100644
  #if CONFIG_MUSE_PHOTO_NOTES
      size_t len = 0;          /* CMD_PHOTO: the base64's length */
  #endif
-@@ -295,6 +295,7 @@ struct turn_t {
+@@ -364,6 +364,7 @@ struct turn_t {
      msg_t msgs[MAX_MSGS];
      int nmsgs;
      bool agent_busy;
@@ -47,7 +47,7 @@ index ba232ba..7391756 100644
      /* TTS */
      int tts_msg;             /* message being fetched (or shown, speaker off), or -1 */
      bool silent;             /* speaker off: tts_msg is paced by silence, not fetched */
-@@ -2111,7 +2112,7 @@ static void on_event(cJSON *line)
+@@ -3163,7 +3164,7 @@ static void on_event(cJSON *line)
          pending_event(event, payload, line);
          return;
      }
@@ -56,8 +56,8 @@ index ba232ba..7391756 100644
          return;
      }
      bool was = s_turn.agent_busy;
-@@ -2215,6 +2216,32 @@ static void on_chat_ack(stream_t *s)
-     emit(MUSE_HATCH_EV_SENT, nullptr);
+@@ -3303,6 +3304,32 @@ static void on_chat_ack(stream_t *s)
+     emit(MUSE_CHAT_EV_SENT, nullptr);
  }
  
 +static_assert(STACKCHAN_SAY_MAX < TEXT_MAX, "a say must fit one message's text");
@@ -88,10 +88,10 @@ index ba232ba..7391756 100644
 +
  /* ---- Turn: speech ---- */
  
- static void start_tts(void)
-@@ -2782,6 +2809,12 @@ static void handle(const cmd_t &cmd)
+ #if CONFIG_MUSE_BOARD_WXM_WG1200
+@@ -4593,6 +4620,12 @@ static void handle(const cmd_t &cmd)
          break;
-     case CMD_WAKE:   /* only ends hatch_task's resting wait */
+     case CMD_WAKE:   /* only ends chat_task's resting wait */
          break;
 +    case CMD_SAY:
 +        if (cmd.gen == s_gen.load()) {
@@ -102,11 +102,11 @@ index ba232ba..7391756 100644
  #if CONFIG_MUSE_PHOTO_NOTES
      case CMD_PHOTO:
          photo_attach(cmd.text, cmd.len, cmd.gen);
-@@ -3162,6 +3195,27 @@ extern "C" void muse_hatch_text_cancel(void)
+@@ -5155,6 +5188,27 @@ extern "C" void muse_chat_text_cancel(void)
      post(CMD_TEXT_CANCEL, 0);
  }
  
-+extern "C" bool muse_hatch_say_begin(void)
++extern "C" bool muse_chat_say_begin(void)
 +{
 +    if (!s_cmds) {
 +        return false;
@@ -131,39 +131,40 @@ index ba232ba..7391756 100644
  extern "C" uint32_t muse_chat_note_id(void)
  {
 diff --git a/esp32/components/muse/muse_voice.c b/esp32/components/muse/muse_voice.c
-index 74ca92b..4a4ea7c 100644
+index 6c886ddc..e95d3af4 100644
 --- a/esp32/components/muse/muse_voice.c
 +++ b/esp32/components/muse/muse_voice.c
-@@ -43,6 +43,7 @@
+@@ -47,6 +47,7 @@
  #include "muse_state.h"
  #include "muse_wakeword_glue.h"
  #include "muse_wifi.h"
 +#include "stackchan_tts.h"
+ #include "muse_wdt.h"
  #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
  #include "muse_aec.h"
+@@ -2920,7 +2921,7 @@ static void voice_task(void *arg)
+              * reads false while resting, and briefly after a reply until the
+              * wake task applies playback off. */
+             bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !client_playing() &&
+-                        !muse_wakeword_enabled();
++                        !muse_wakeword_enabled() && !stackchan_say_waiting();
+ #if CONFIG_MUSE_REALTIME_VOICE
+             rest = rest && !call_waiting();   /* a call asked for (muse_input_call wakes this wait) starts now */
  #endif
-@@ -1761,7 +1762,8 @@ static void voice_task(void *arg)
-             /* The wake word opt-in keeps the codecs powered. Not
-              * muse_wakeword_listening(): it reads false while resting, and
-              * briefly after a reply until the wake task applies playback off. */
--            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !muse_wakeword_enabled();
-+            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !muse_wakeword_enabled()
-+                        && !stackchan_say_waiting();
- #if HOLD_NOTES
-             /* A press goes first: send_held() leaves it queued and returns
-              * without backing off, so retrying before it's read would spin. */
-@@ -1842,6 +1844,22 @@ static void voice_task(void *arg)
+@@ -3039,6 +3040,24 @@ static void voice_task(void *arg)
                  }
                  continue;
              }
-+#if CONFIG_MUSE_HATCH
++#if CONFIG_MUSE_VOICE_SESSION
 +            muse_input_event_t say_next;
-+            if (stackchan_say_waiting() && xQueuePeek(s_queue, &say_next, 0) != pdTRUE && muse_hatch_say_begin()) {
++            if (stackchan_say_waiting() && xQueuePeek(s_queue, &say_next, 0) != pdTRUE && muse_chat_say_begin()) {
 +                /* stackchan.say: light the screen and speak it like a reply. */
 +                bool delivered;
 +                muse_state_set_asleep(false);
 +                muse_wifi_power(MUSE_WIFI_FULL);
-+                pending_down = hatch_reply(&delivered, "");
++                claim_audio(true);
++                atomic_store(&s_wifi_turn, true);
++                pending_down = chat_reply(&delivered, "", false);
 +                pre_reset();
 +                if (!pending_down && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
 +                    muse_state_make_happy();
@@ -173,9 +174,9 @@ index 74ca92b..4a4ea7c 100644
 +            }
 +#endif
              /* The 20 ms read paces this loop. */
-             idle_capture();
-             if (xQueueReceive(s_queue, &ev, 0) != pdTRUE) {
-@@ -1980,6 +1998,7 @@ void muse_voice_seed_preroll(const int16_t *pcm, size_t frames)
+             idle_capture(false);
+ #if CONFIG_MUSE_REALTIME_VOICE
+@@ -3364,6 +3383,7 @@ void muse_voice_seed_preroll(const int16_t *pcm, size_t frames)
  esp_err_t muse_voice_start(QueueHandle_t queue)
  {
      s_queue = queue;
@@ -184,22 +185,22 @@ index 74ca92b..4a4ea7c 100644
      if (!s_pre || muse_audio_init(muse_settings_volume(), muse_settings_mic_gain()) != ESP_OK) {
          muse_state_set_mode(MUSE_MODE_ERROR);
 diff --git a/esp32/main/app.c b/esp32/main/app.c
-index ae607da..9cf3b04 100644
+index 00aa489d..241ae559 100644
 --- a/esp32/main/app.c
 +++ b/esp32/main/app.c
-@@ -105,6 +105,7 @@
- #include "boards/mosaico_camera.h"
+@@ -140,6 +140,7 @@
  #define camera_capture_base64 mosaico_camera_capture
  #endif
+ #include "setup_boot.h"
 +#include "stackchan_tts.h"
  #if CONFIG_MUSE_ENABLED
  #include "muse_glue.h"
  #include "muse_input.h"
-@@ -2303,6 +2304,31 @@ static cJSON *on_ws_command(
+@@ -5195,6 +5196,31 @@ static cJSON *on_ws_command(
          return async;
      }
  #endif
-+#if CONFIG_MUSE_HATCH
++#if CONFIG_MUSE_VOICE_SESSION
 +    if (strcmp(command, "stackchan.say") == 0) {
 +        cJSON *text = cJSON_GetObjectItem(params, "text");
 +        if (!cJSON_IsString(text) || !text->valuestring || !text->valuestring[0]) {
@@ -228,14 +229,14 @@ index ae607da..9cf3b04 100644
      if (strcmp(command, "voice.configure") == 0) {
          return voice_configure_command(params);
 diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
-index 43063ec..b6cb642 100644
+index f947f682..772d5ac6 100644
 --- a/esp32/main/noise_control.cpp
 +++ b/esp32/main/noise_control.cpp
-@@ -1729,6 +1729,17 @@ static char *build_register_json(void) {
+@@ -2511,6 +2511,17 @@ static char *build_register_json(void) {
      muse_apps_advertise(commands);   // app.run and app.stop
  #endif
  
-+#if CONFIG_MUSE_HATCH
++#if CONFIG_MUSE_VOICE_SESSION
 +    cJSON *say_required = cJSON_CreateObject();
 +    cJSON_AddItemToObject(say_required, "text",
 +                          string_param("What to say, up to 1023 bytes (longer is cut)."));
