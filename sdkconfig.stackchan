@@ -29,3 +29,6 @@ CONFIG_LV_USE_TABVIEW=n
 CONFIG_LV_USE_WIN=n
 # assert の失敗にファイル名と式の文字列を付けない（失敗すれば止まるのは同じ）
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+# LVGL のサンプルとデモはアプリに要らない（外したウィジェットを参照してビルドも通らなくなる）
+CONFIG_LV_BUILD_EXAMPLES=n
+CONFIG_LV_BUILD_DEMOS=n
