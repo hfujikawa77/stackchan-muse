@@ -242,7 +242,7 @@ diff --git a/esp32/main/sdk_token_console.c b/esp32/main/sdk_token_console.c
 +    char name[WIFI_KNOWN_SSID_MAX + 1];
 +    memcpy(name, ssid, ssid_len);
 +    name[ssid_len] = '\0';
-+    if (!wifi_known_remember(name, pass, -1)) {
++    if (!wifi_known_remember(name, pass, pass[0] ? WIFI_KNOWN_AUTH_PSK : WIFI_KNOWN_AUTH_OPEN, -1)) {
 +        printf("@wifi error could not save\n");
 +        fflush(stdout);
 +        return true;
