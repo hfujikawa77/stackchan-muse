@@ -270,7 +270,11 @@ static void fx_effects_tick(muse_mode_t mode, float happy, bool visible)
 
 def ui(s):
     # Hearts while happy, after the frame's avatar update.
-    s = sub1(s, "static void frame_tick(lv_timer_t *timer)\n{\n", HEARTS_SRC + "\nstatic void frame_tick(lv_timer_t *timer)\n{\n")
+    # Before the function that calls it: frame_tick_body() where upstream split frame_tick(), else frame_tick().
+    for head in ("static void frame_tick_body(void)\n{\n", "static void frame_tick(lv_timer_t *timer)\n{\n"):
+        if s.count(head) == 1:
+            break
+    s = sub1(s, head, HEARTS_SRC + "\n" + head)
     # update_cached_avatar() lost its `mode` argument in newer SDKs; `mode` is still the frame's.
     for call in ("update_cached_avatar(&pose, !was_visible);", "update_cached_avatar(mode, &pose, !was_visible);"):
         line = "        if (s_was_visible) %s\n" % call
