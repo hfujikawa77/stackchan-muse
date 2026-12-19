@@ -997,11 +997,11 @@ static void hw_task(void *arg) {
                 fx_t r = {.fx = STACKCHAN_FX_RAINBOW, .speed = 8};
                 render_fx(&r, now);
                 frame_send();
-            } else {   // pink, the pattern changing every PET_FX_MS: a wave at first, and with joy chase, blink and breath
+            } else {   // pink, the pattern changing every PET_FX_MS: wave and breath at first, and with joy chase and blink too
                 static const struct { int fx; int speed; } k_pet_fx[] = {
-                    {STACKCHAN_FX_WAVE, 6}, {STACKCHAN_FX_CHASE, 7}, {STACKCHAN_FX_BLINK, 4}, {STACKCHAN_FX_BREATH, 8},
+                    {STACKCHAN_FX_WAVE, 6}, {STACKCHAN_FX_BREATH, 8}, {STACKCHAN_FX_CHASE, 7}, {STACKCHAN_FX_BLINK, 4},
                 };
-                int n = joy >= JOY_WAG ? 4 : 1;   // a gentle touch is only the wave
+                int n = joy >= JOY_WAG ? 4 : 2;   // a gentle touch: wave and breath; with joy, chase and blink too
                 int k = (int)((now / PET_FX_MS) % (uint32_t)n);
                 fx_t p = {.fx = k_pet_fx[k].fx, .r = PET_R, .g = PET_G, .b = PET_B, .speed = k_pet_fx[k].speed};
                 render_fx(&p, now);
