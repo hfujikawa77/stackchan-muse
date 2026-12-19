@@ -19,7 +19,7 @@ Stack-chan (M5Stack CoreS3) を Muse ガジェットとして動かすための�
 - ESP-IDF **v6.0.3**（WSL2 Ubuntu に導入）
 - SDK トークン（gadgets.muse.ai）と利用規約への同意
 - `muse-gadget-sdk` を clone 済み（既定は隣のディレクトリ。`SDK_DIR` で変更可。WSL では `~/muse-gadget-sdk` を推奨）
-- SDK 側のブランチ `stackchan/base`: 3D アバターの PR #513（`refs/pull/513/head`）に最新の上流 `main` を合わせたもの。`apply.sh` はこのブランチを前提にする。新しい上流を取り込むときは、`stackchan/base` に上流 `main` をマージしてから、パッチを作り直す
+- SDK 側のブランチ `stackchan/base`: 3D アバターの PR #513（`refs/pull/513/head`）に最新の上流 `main` を合わせたもの。`apply.sh` はこのブランチを前提にする。フォーク https://github.com/hfujikawa77/muse-gadget-sdk にあるので、SDK は上流ではなくこのフォークを clone する（`git clone https://github.com/hfujikawa77/muse-gadget-sdk`）。新しい上流を取り込むときは、上流をリモートに加え（`git remote add upstream https://github.com/facebookincubator/muse-gadget-sdk`）、`stackchan/base` に上流 `main` をマージしてフォークへ push してから、パッチを作り直す
 
 ## 使い方（WSL2 + Windows）
 ビルドは WSL2、書き込みは Windows の COM ポートから行う（usbipd・管理者権限は不要）。
