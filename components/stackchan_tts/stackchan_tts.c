@@ -505,11 +505,25 @@ static int quest_stream(const char *url, uint32_t gen) {
             }
         }
     } else {
-        ESP_LOGW(TAG, "quest: stream status %d", esp_http_client_get_status_code(h));
+        int st = esp_http_client_get_status_code(h);
+        if (st == 404) rc = 2;   // not made yet (the finished file's URL)
+        else ESP_LOGW(TAG, "quest: stream status %d", st);
     }
     esp_http_client_cleanup(h);
     free(buf);
     return rc;
+}
+
+// The finished file: 404 until the synthesis is done, so ask again until it is there.
+static int quest_download(const char *url, uint32_t gen) {
+    int64_t t0 = esp_timer_get_time();
+    for (;;) {
+        int rc = quest_stream(url, gen);
+        if (rc != 2) return rc;
+        if (s_gen != gen) return -1;
+        if ((esp_timer_get_time() - t0) / 1000 > QUEST_STREAM_MS) return 0;
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
 }
 
 // Asks for speech for one piece and plays it. 1 ok, 0 failed (s_quest_retry_s set on a 429), -1 replaced.
@@ -559,7 +573,13 @@ static int quest_chunk(const char *txt, size_t n, uint32_t gen, const char *key,
         ESP_LOGW(TAG, "quest: failed: err=%s status=%d %.160s", esp_err_to_name(err), status, s_r.buf ? (char *)s_r.buf : "");
         return 0;
     }
-    return quest_stream(url, gen);
+    int rc = quest_stream(url, gen);
+    char dl[200];
+    if (rc == 0 && !s_got && json_str((char *)s_r.buf, "mp3DownloadUrl", dl, sizeof dl)) {
+        ESP_LOGW(TAG, "quest: the stream gave no audio; fetching the finished file");
+        rc = quest_download(dl, gen);
+    }
+    return rc;
 }
 
 static void run_request_quest(char *text, uint32_t gen) {
