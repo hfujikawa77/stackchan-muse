@@ -470,7 +470,7 @@ static bool json_str(const char *json, const char *name, char *out, size_t cap) 
 
 // Reads the MP3 at url into the stream buffer. 1 ok, 0 failed, -1 replaced.
 static int quest_stream(const char *url, uint32_t gen) {
-    esp_http_client_config_t cfg = {.url = url, .timeout_ms = 10000, .crt_bundle_attach = esp_crt_bundle_attach,
+    esp_http_client_config_t cfg = {.url = url, .timeout_ms = 5000, .crt_bundle_attach = esp_crt_bundle_attach,
                                     .buffer_size = 2048};
     esp_http_client_handle_t h = esp_http_client_init(&cfg);
     uint8_t *buf = heap_caps_malloc(2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -480,11 +480,16 @@ static int quest_stream(const char *url, uint32_t gen) {
     if (esp_http_client_open(h, 0) == ESP_OK && esp_http_client_fetch_headers(h) >= -1 &&
         esp_http_client_get_status_code(h) == 200) {
         bool first = true;
+        int reads_empty = 0;
         rc = 1;
         for (;;) {
             if (s_gen != gen) { rc = -1; break; }
             if ((esp_timer_get_time() - t0) / 1000 > QUEST_STREAM_MS) { rc = s_got ? 1 : 0; break; }
             int n = esp_http_client_read(h, (char *)buf, 2048);
+            if (n <= 0 && ++reads_empty <= 6) {
+                ESP_LOGI(TAG, "quest: read -> %d (complete=%d) after %d ms", n, (int)esp_http_client_is_complete_data_received(h),
+                         (int)((esp_timer_get_time() - t0) / 1000));
+            }
             if (n > 0) {
                 if (first) { ESP_LOGI(TAG, "quest: first audio after %d ms", (int)((esp_timer_get_time() - t0) / 1000)); first = false; }
                 if (!push(gen, buf, (size_t)n)) { rc = -1; break; }
@@ -492,7 +497,9 @@ static int quest_stream(const char *url, uint32_t gen) {
             } else if (n == 0 || esp_http_client_is_complete_data_received(h)) {
                 if (esp_http_client_is_complete_data_received(h)) break;
                 vTaskDelay(pdMS_TO_TICKS(50));   // nothing yet: the synthesis is still going
-            } else if (n != -ESP_ERR_HTTP_EAGAIN) {
+            } else if (n < 0 && !s_got && (esp_timer_get_time() - t0) / 1000 < QUEST_STREAM_MS && reads_empty < 6) {
+                vTaskDelay(pdMS_TO_TICKS(200));   // a read timed out before the first bytes: the synthesis is still going
+            } else if (n < 0) {
                 rc = s_got ? 1 : 0;
                 break;
             }
@@ -544,6 +551,10 @@ static int quest_chunk(const char *txt, size_t n, uint32_t gen, const char *key,
         return 0;
     }
     char url[200];
+    if (s_r.buf && status == 200) {
+        const char *kv = strstr((char *)s_r.buf, "\"isApiKeyValid\"");
+        ESP_LOGI(TAG, "quest: key %s", kv && strstr(kv, "true") && strstr(kv, "true") < kv + 24 ? "valid (fast)" : "NOT valid (slow, rate limited)");
+    }
     if (err != ESP_OK || status != 200 || !s_r.buf || !json_str((char *)s_r.buf, "mp3StreamingUrl", url, sizeof url)) {
         ESP_LOGW(TAG, "quest: failed: err=%s status=%d %.160s", esp_err_to_name(err), status, s_r.buf ? (char *)s_r.buf : "");
         return 0;
