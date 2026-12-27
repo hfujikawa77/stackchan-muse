@@ -517,16 +517,55 @@ static int quest_stream(const char *url, uint32_t gen) {
     return rc;
 }
 
-// The finished file: 404 until the synthesis is done, so ask again until it is there.
-static int quest_download(const char *url, uint32_t gen) {
+// The synthesis's state from status.json: how many files it has split the audio into (0 until known),
+// whether it is done, and whether it failed. False if the page could not be read.
+static bool quest_status(const char *base, int *count, bool *done, bool *failed) {
+    char url[240];
+    snprintf(url, sizeof url, "%s/status.json", base);
+    s_r.len = 0;
+    s_r.over = false;
+    if (s_r.buf) s_r.buf[0] = 0;
+    esp_http_client_config_t cfg = {.url = url, .timeout_ms = 5000, .crt_bundle_attach = esp_crt_bundle_attach,
+                                    .event_handler = on_http, .user_data = &s_r, .buffer_size = 2048};
+    esp_http_client_handle_t h = esp_http_client_init(&cfg);
+    if (!h) return false;
+    esp_err_t err = esp_http_client_perform(h);
+    int st = esp_http_client_get_status_code(h);
+    esp_http_client_cleanup(h);
+    if (err != ESP_OK || st != 200 || !s_r.buf) return false;
+    const char *c = strstr((char *)s_r.buf, "\"audioCount\"");
+    *count = c && (c = strchr(c, ':')) ? atoi(c + 1) : 0;
+    *done = strstr((char *)s_r.buf, "\"status\":\"done\"") != NULL;
+    *failed = strstr((char *)s_r.buf, "\"isAudioError\":true") != NULL;
+    return true;
+}
+
+// Plays the audio under base: 0.mp3, 1.mp3, ... one per sentence, each a 404 until it is made.
+// 1 ok, 0 failed, -1 replaced.
+static int quest_pieces(const char *base, uint32_t gen) {
     int64_t t0 = esp_timer_get_time();
-    for (;;) {
-        int rc = quest_stream(url, gen);
-        if (rc != 2) return rc;
-        if (s_gen != gen) return -1;
-        if ((esp_timer_get_time() - t0) / 1000 > QUEST_STREAM_MS) return 0;
-        vTaskDelay(pdMS_TO_TICKS(300));
+    int played = 0;
+    for (int i = 0; i < 64; i++) {
+        char url[240];
+        snprintf(url, sizeof url, "%s/%d.mp3", base, i);
+        for (;;) {
+            int rc = quest_stream(url, gen);
+            if (rc == 1) { played++; break; }
+            if (rc <= 0) return rc < 0 ? -1 : (played ? 1 : 0);
+            // 404: not made yet. See whether there is a file i at all.
+            int count = 0;
+            bool done = false, failed = false;
+            if (quest_status(base, &count, &done, &failed)) {
+                if (failed) { ESP_LOGW(TAG, "quest: the synthesis failed"); return played ? 1 : 0; }
+                if (done && i >= count) return played ? 1 : 0;   // that was the last file
+            }
+            if (s_gen != gen) return -1;
+            if ((esp_timer_get_time() - t0) / 1000 > QUEST_STREAM_MS) return played ? 1 : 0;
+            vTaskDelay(pdMS_TO_TICKS(250));
+        }
+        if (played == 1) ESP_LOGI(TAG, "quest: first file after %d ms", (int)((esp_timer_get_time() - t0) / 1000));
     }
+    return played ? 1 : 0;
 }
 
 // Asks for speech for one piece and plays it. 1 ok, 0 failed (s_quest_retry_s set on a 429), -1 replaced.
@@ -576,13 +615,13 @@ static int quest_chunk(const char *txt, size_t n, uint32_t gen, const char *key,
         ESP_LOGW(TAG, "quest: failed: err=%s status=%d %.160s", esp_err_to_name(err), status, s_r.buf ? (char *)s_r.buf : "");
         return 0;
     }
-    int rc = quest_stream(url, gen);
-    char dl[200];
-    if (rc == 0 && json_str((char *)s_r.buf, "mp3DownloadUrl", dl, sizeof dl)) {
-        ESP_LOGW(TAG, "quest: the stream gave no audio; fetching the finished file");
-        rc = quest_download(dl, gen);
-    }
-    return rc;
+    // url is the stream's; the per-sentence files sit beside it: .../data/<id>/<n>.mp3
+    char base[200];
+    if (!json_str((char *)s_r.buf, "audioStatusUrl", base, sizeof base)) return 0;
+    char *slash = strrchr(base, '/');
+    if (!slash) return 0;
+    *slash = 0;   // drop "/status.json"
+    return quest_pieces(base, gen);
 }
 
 static void run_request_quest(char *text, uint32_t gen) {
@@ -821,6 +860,7 @@ size_t stackchan_tts_read(unsigned char *dst, size_t max, bool *ended, bool *fai
 // These four are that provider; muse_app.c wraps them in a muse_tts_provider_t (this
 // component can't include muse_tts.h: muse requires it, not the other way round).
 #define PROVIDER_GIVE_UP_US (12 * 1000000LL)   // no audio by then: the request failed
+#define PROVIDER_GIVE_UP_QUEST_US (25 * 1000000LL)   // TTS Quest, with a key: the request, then the first sentence's file
 #define PROVIDER_GIVE_UP_NOKEY_US (60 * 1000000LL)   // TTS Quest without a key: a 429 wait and a slow synthesis
 
 static bool s_prov_active;             // a request of the session's is in flight
@@ -863,7 +903,7 @@ int stackchan_tts_provider_state(void) {
     if (!s_prov_active) return 0;
     if (s_prov_ended) return s_prov_failed ? 3 : 2;
     char qk[KEY_MAX];
-    int64_t give_up = engine_is_quest() && !nvs_get("tts_q_key", qk, sizeof qk) ? PROVIDER_GIVE_UP_NOKEY_US : PROVIDER_GIVE_UP_US;
+    int64_t give_up = !engine_is_quest() ? PROVIDER_GIVE_UP_US : nvs_get("tts_q_key", qk, sizeof qk) ? PROVIDER_GIVE_UP_QUEST_US : PROVIDER_GIVE_UP_NOKEY_US;
     if (!s_prov_got && esp_timer_get_time() - s_prov_t0 > give_up) {
         ESP_LOGW(TAG, "no audio in %d s: giving up on this request", (int)(give_up / 1000000));
         drop_request();
