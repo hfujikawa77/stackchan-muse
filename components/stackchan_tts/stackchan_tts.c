@@ -480,11 +480,12 @@ static int quest_stream(const char *url, uint32_t gen) {
     if (esp_http_client_open(h, 0) == ESP_OK && esp_http_client_fetch_headers(h) >= -1 &&
         esp_http_client_get_status_code(h) == 200) {
         bool first = true;
+        size_t got = 0;   // bytes of this piece
         int reads_empty = 0;
         rc = 1;
         for (;;) {
             if (s_gen != gen) { rc = -1; break; }
-            if ((esp_timer_get_time() - t0) / 1000 > QUEST_STREAM_MS) { rc = s_got ? 1 : 0; break; }
+            if ((esp_timer_get_time() - t0) / 1000 > QUEST_STREAM_MS) { rc = got ? 1 : 0; break; }
             int n = esp_http_client_read(h, (char *)buf, 2048);
             if (n <= 0 && ++reads_empty <= 6) {
                 ESP_LOGI(TAG, "quest: read -> %d (complete=%d) after %d ms", n, (int)esp_http_client_is_complete_data_received(h),
@@ -494,16 +495,18 @@ static int quest_stream(const char *url, uint32_t gen) {
                 if (first) { ESP_LOGI(TAG, "quest: first audio after %d ms", (int)((esp_timer_get_time() - t0) / 1000)); first = false; }
                 if (!push(gen, buf, (size_t)n)) { rc = -1; break; }
                 s_got = true;
+                got += (size_t)n;
             } else if (n == 0 || esp_http_client_is_complete_data_received(h)) {
                 if (esp_http_client_is_complete_data_received(h)) break;
                 vTaskDelay(pdMS_TO_TICKS(50));   // nothing yet: the synthesis is still going
             } else if (n < 0 && !s_got && (esp_timer_get_time() - t0) / 1000 < QUEST_STREAM_MS && reads_empty < 6) {
                 vTaskDelay(pdMS_TO_TICKS(200));   // a read timed out before the first bytes: the synthesis is still going
             } else if (n < 0) {
-                rc = s_got ? 1 : 0;
+                rc = got ? 1 : 0;
                 break;
             }
         }
+        if (!got && rc == 1) rc = 0;   // an empty stream is no speech
     } else {
         int st = esp_http_client_get_status_code(h);
         if (st == 404) rc = 2;   // not made yet (the finished file's URL)
@@ -575,7 +578,7 @@ static int quest_chunk(const char *txt, size_t n, uint32_t gen, const char *key,
     }
     int rc = quest_stream(url, gen);
     char dl[200];
-    if (rc == 0 && !s_got && json_str((char *)s_r.buf, "mp3DownloadUrl", dl, sizeof dl)) {
+    if (rc == 0 && json_str((char *)s_r.buf, "mp3DownloadUrl", dl, sizeof dl)) {
         ESP_LOGW(TAG, "quest: the stream gave no audio; fetching the finished file");
         rc = quest_download(dl, gen);
     }
