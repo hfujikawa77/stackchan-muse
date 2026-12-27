@@ -15,7 +15,7 @@ def sub1(s, old, new):
     assert s.count(old) == 1, old
     return s.replace(old, new)
 
-s = sub1(s, '#include "muse_call.h"\n', '#include "muse_call.h"\n#include "stackchan_tts.h"\n')
+s = sub1(s, '#include "muse_restart.h"\n', '#include "muse_restart.h"\n#include "stackchan_tts.h"\n')
 s = sub1(s, "static void build_sound_page(lv_obj_t *tile)\n{",
 """static lv_obj_t *s_zunda_sw;   /* Settings > Sound > Zundamon voice: TTS Quest (on) or Google (off) */
 
