@@ -10,6 +10,11 @@ extern "C" {
 // True when an API key is stored (set it over serial: ">tts_key=<key>").
 bool stackchan_tts_enabled(void);
 
+// The speech engine: Google Cloud TTS (false, the default) or TTS Quest's VOICEVOX, Zundamon (true).
+// Also set over serial (">tts_engine=quest|google") and from Settings > Sound. Takes effect on the next reply.
+bool stackchan_tts_engine_is_quest(void);
+bool stackchan_tts_set_engine_quest(bool quest);
+
 // Opens the connection to Google ahead of time (call when a turn starts). Returns at once.
 void stackchan_tts_prewarm(void);
 

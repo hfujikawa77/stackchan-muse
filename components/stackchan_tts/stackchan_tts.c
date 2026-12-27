@@ -86,6 +86,10 @@ static bool engine_is_quest(void) {
     return nvs_get("tts_engine", e, sizeof e) && !strcmp(e, "quest");
 }
 
+bool stackchan_tts_engine_is_quest(void) { return engine_is_quest(); }
+
+bool stackchan_tts_set_engine_quest(bool quest) { return nvs_put("tts_engine", quest ? "quest" : ""); }
+
 bool stackchan_tts_enabled(void) {
     char k[KEY_MAX];
     return engine_is_quest() || nvs_get("tts_key", k, sizeof k);   // TTS Quest works without a key, slowly
