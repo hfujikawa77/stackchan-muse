@@ -1,6 +1,6 @@
-// Google Cloud Text-to-Speech client. A worker task splits the reply into short
-// sentences, POSTs each to texttospeech.googleapis.com and streams the MP3 that
-// comes back into a stream buffer that the Muse session task drains.
+// Text-to-speech client: Google Cloud TTS, or TTS Quest's VOICEVOX (>tts_engine=quest|google).
+// A worker task splits the reply into short pieces, sends each to the service and streams the
+// MP3 that comes back into a stream buffer that the Muse session task drains.
 #include "stackchan_tts.h"
 
 #include <stdio.h>
@@ -80,9 +80,15 @@ static bool nvs_put(const char *k, const char *v) {
     return e == ESP_OK;
 }
 
+// The engine for speech: "google" (the default) or "quest" (TTS Quest, VOICEVOX).
+static bool engine_is_quest(void) {
+    char e[12];
+    return nvs_get("tts_engine", e, sizeof e) && !strcmp(e, "quest");
+}
+
 bool stackchan_tts_enabled(void) {
     char k[KEY_MAX];
-    return nvs_get("tts_key", k, sizeof k);
+    return engine_is_quest() || nvs_get("tts_key", k, sizeof k);   // TTS Quest works without a key, slowly
 }
 
 static bool ensure_task(void);
@@ -101,6 +107,25 @@ bool stackchan_tts_console_command(const char *line) {
             xTaskNotifyGive(s_task);
             printf("@tts_voices asking for %s\n", lang);
         }
+        fflush(stdout);
+        return true;
+    }
+    // TTS Quest (VOICEVOX): >tts_engine=quest|google, >tts_quest_key=KEY (optional: much faster),
+    // >tts_quest_speaker=N (3 is ずんだもん, the default). Empty clears to the default.
+    if (!strncmp(line, "tts_engine=", 11)) {
+        const char *v = line + 11;
+        bool ok = (!strcmp(v, "quest") || !strcmp(v, "google") || !v[0]) && nvs_put("tts_engine", v);
+        printf(ok ? "@tts_engine ok (%s)\n" : "@tts_engine error (quest or google)\n", v[0] ? v : "google");
+        fflush(stdout);
+        return true;
+    }
+    if (!strncmp(line, "tts_quest_key=", 14) || !strncmp(line, "tts_quest_speaker=", 18)) {
+        bool is_key = line[10] == 'k';
+        const char *v = line + (is_key ? 14 : 18);
+        bool digits = true;
+        for (const char *c = v; *c; c++) if (*c < '0' || *c > '9') digits = false;
+        bool ok = strlen(v) < KEY_MAX && (is_key || (digits && strlen(v) <= 3)) && nvs_put(is_key ? "tts_q_key" : "tts_q_speaker", v);
+        printf(ok ? "@tts_quest_%s ok\n" : "@tts_quest_%s error\n", is_key ? "key" : "speaker");
         fflush(stdout);
         return true;
     }
@@ -392,7 +417,7 @@ static esp_http_client_handle_t get_client(void) {
 
 // Opens the TLS connection ahead of the first request.
 static void warm(void) {
-    if (!stackchan_tts_enabled()) return;
+    if (!stackchan_tts_enabled() || engine_is_quest()) return;   // TTS Quest: a new host per piece
     if (s_h && esp_timer_get_time() - s_last_us < 5LL * 1000000) return;   // still warm (Google closes idle connections within seconds)
     esp_http_client_handle_t h = get_client();
     if (!h) return;
@@ -417,8 +442,154 @@ static void voice_lang(const char *voice, const char *fallback, char lang[8]) {
     }
 }
 
+// ---- TTS Quest (VOICEVOX) ----
+// POST api.tts.quest/v3/voicevox/synthesis answers with the URL of an MP3 stream, which is read as
+// it is made. Without a key it is rate limited (429 with retryAfter) and takes tens of seconds; with
+// one it is fast, at a point per character.
+#define QUEST_URL "https://api.tts.quest/v3/voicevox/synthesis"
+#define QUEST_STREAM_MS 45000     // the longest to wait for a piece's audio to finish
+#define QUEST_NOKEY_CHUNK 300     // bytes: one request per reply as far as it goes (the limit is a request each ~12 s)
+static int s_quest_retry_s;       // from a 429
+
+// The string value of "name" in a JSON object, with \/ unescaped; false if absent.
+static bool json_str(const char *json, const char *name, char *out, size_t cap) {
+    char pat[40];
+    snprintf(pat, sizeof pat, "\"%s\"", name);
+    const char *p = strstr(json, pat);
+    if (!p) return false;
+    p = strchr(p + strlen(pat), '"');
+    if (!p) return false;
+    size_t o = 0;
+    for (p++; *p && *p != '"' && o + 1 < cap; p++) {
+        if (*p == '\\' && p[1]) p++;
+        out[o++] = *p;
+    }
+    out[o] = 0;
+    return o > 0;
+}
+
+// Reads the MP3 at url into the stream buffer. 1 ok, 0 failed, -1 replaced.
+static int quest_stream(const char *url, uint32_t gen) {
+    esp_http_client_config_t cfg = {.url = url, .timeout_ms = 10000, .crt_bundle_attach = esp_crt_bundle_attach,
+                                    .buffer_size = 2048};
+    esp_http_client_handle_t h = esp_http_client_init(&cfg);
+    uint8_t *buf = heap_caps_malloc(2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!h || !buf) { if (h) esp_http_client_cleanup(h); free(buf); return 0; }
+    int rc = 0;
+    int64_t t0 = esp_timer_get_time();
+    if (esp_http_client_open(h, 0) == ESP_OK && esp_http_client_fetch_headers(h) >= -1 &&
+        esp_http_client_get_status_code(h) == 200) {
+        bool first = true;
+        rc = 1;
+        for (;;) {
+            if (s_gen != gen) { rc = -1; break; }
+            if ((esp_timer_get_time() - t0) / 1000 > QUEST_STREAM_MS) { rc = s_got ? 1 : 0; break; }
+            int n = esp_http_client_read(h, (char *)buf, 2048);
+            if (n > 0) {
+                if (first) { ESP_LOGI(TAG, "quest: first audio after %d ms", (int)((esp_timer_get_time() - t0) / 1000)); first = false; }
+                if (!push(gen, buf, (size_t)n)) { rc = -1; break; }
+                s_got = true;
+            } else if (n == 0 || esp_http_client_is_complete_data_received(h)) {
+                if (esp_http_client_is_complete_data_received(h)) break;
+                vTaskDelay(pdMS_TO_TICKS(50));   // nothing yet: the synthesis is still going
+            } else if (n != -ESP_ERR_HTTP_EAGAIN) {
+                rc = s_got ? 1 : 0;
+                break;
+            }
+        }
+    } else {
+        ESP_LOGW(TAG, "quest: stream status %d", esp_http_client_get_status_code(h));
+    }
+    esp_http_client_cleanup(h);
+    free(buf);
+    return rc;
+}
+
+// Asks for speech for one piece and plays it. 1 ok, 0 failed (s_quest_retry_s set on a 429), -1 replaced.
+static int quest_chunk(const char *txt, size_t n, uint32_t gen, const char *key, const char *speaker) {
+    size_t bl = n * 3 + 160;
+    char *body = heap_caps_malloc(bl, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!body) return 0;
+    size_t o = (size_t)snprintf(body, bl, "speaker=%s&text=", speaker);
+    for (size_t i = 0; i < n && o + 4 < bl; i++) {
+        unsigned char c = (unsigned char)txt[i];
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '.' || c == '_' || c == '~')
+            body[o++] = (char)c;
+        else
+            o += (size_t)snprintf(body + o, bl - o, "%%%02X", c);
+    }
+    if (key[0]) snprintf(body + o, bl - o, "&key=%s", key);
+    s_r.len = 0;
+    s_r.over = false;
+    if (s_r.buf) s_r.buf[0] = 0;
+    esp_http_client_config_t cfg = {.url = QUEST_URL, .method = HTTP_METHOD_POST, .timeout_ms = 15000,
+                                    .crt_bundle_attach = esp_crt_bundle_attach, .event_handler = on_http,
+                                    .user_data = &s_r, .buffer_size = 2048};
+    esp_http_client_handle_t h = esp_http_client_init(&cfg);
+    if (!h) { free(body); return 0; }
+    esp_http_client_set_header(h, "Content-Type", "application/x-www-form-urlencoded");
+    esp_http_client_set_post_field(h, body, (int)strlen(body));
+    int64_t t0 = esp_timer_get_time();
+    esp_err_t err = esp_http_client_perform(h);
+    int status = esp_http_client_get_status_code(h);
+    ESP_LOGI(TAG, "quest request %u bytes: %d ms, status %d%s", (unsigned)n, (int)((esp_timer_get_time() - t0) / 1000),
+             status, key[0] ? "" : " (no key)");
+    esp_http_client_cleanup(h);
+    free(body);
+    if (s_gen != gen) return -1;
+    if (status == 429 && s_r.buf) {
+        const char *p = strstr((char *)s_r.buf, "\"retryAfter\"");
+        s_quest_retry_s = p && (p = strchr(p + 12, ':')) ? atoi(p + 1) : 10;
+        if (s_quest_retry_s < 1) s_quest_retry_s = 1;
+        return 0;
+    }
+    char url[200];
+    if (err != ESP_OK || status != 200 || !s_r.buf || !json_str((char *)s_r.buf, "mp3StreamingUrl", url, sizeof url)) {
+        ESP_LOGW(TAG, "quest: failed: err=%s status=%d %.160s", esp_err_to_name(err), status, s_r.buf ? (char *)s_r.buf : "");
+        return 0;
+    }
+    return quest_stream(url, gen);
+}
+
+static void run_request_quest(char *text, uint32_t gen) {
+    char key[KEY_MAX] = "", speaker[8] = "3";
+    nvs_get("tts_q_key", key, sizeof key);
+    nvs_get("tts_q_speaker", speaker, sizeof speaker);
+    char *clean = heap_caps_malloc(TEXT_LIMIT + 8, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!clean) return;
+    size_t total = sanitize(text, clean, TEXT_LIMIT);
+    size_t off = 0;
+    bool first = true;
+    int fails = 0, waits = 0;
+    while (off < total && s_gen == gen && fails < 2 && waits < 4) {
+        while (clean[off] == ' ' || clean[off] == '\n') off++;
+        if (off >= total) break;
+        size_t limit = key[0] ? (first ? FIRST_CHUNK_BYTES : CHUNK_BYTES) : QUEST_NOKEY_CHUNK;
+        size_t n = next_chunk(clean + off, limit);
+        if (!n) break;
+        s_quest_retry_s = 0;
+        int rc = quest_chunk(clean + off, n, gen, key, speaker);
+        if (rc < 0) break;
+        if (rc == 0 && s_quest_retry_s) {   // rate limited: wait the time it says, then the same piece again
+            waits++;
+            ESP_LOGW(TAG, "quest: rate limited, retry in %d s (%d/4)%s", s_quest_retry_s, waits, key[0] ? "" : "; a key avoids this");
+            for (int i = 0; i < s_quest_retry_s * 10 && s_gen == gen; i++) vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        if (rc == 0) { fails++; continue; }
+        first = false;
+        off += n;
+    }
+    free(clean);
+    ESP_LOGI(TAG, "quest request %u done (audio=%d)", (unsigned)gen, (int)s_got);
+}
+
 // forced: the request's own voice (a say with a voice), or "" to pick one per chunk by language.
 static void run_request(char *text, uint32_t gen, const char *forced) {
+    if (engine_is_quest()) {   // the voice of a say is a Google name: VOICEVOX has its own speaker
+        run_request_quest(text, gen);
+        return;
+    }
     char key[KEY_MAX];
     char voices[3][VOICE_MAX] = {DEFAULT_VOICE, DEFAULT_VOICE_EN, DEFAULT_VOICE_MN};
     static const char *const lang_codes[3] = {"ja-JP", "en-US", "mn-MN"};
@@ -616,6 +787,7 @@ size_t stackchan_tts_read(unsigned char *dst, size_t max, bool *ended, bool *fai
 // These four are that provider; muse_app.c wraps them in a muse_tts_provider_t (this
 // component can't include muse_tts.h: muse requires it, not the other way round).
 #define PROVIDER_GIVE_UP_US (12 * 1000000LL)   // no audio by then: the request failed
+#define PROVIDER_GIVE_UP_NOKEY_US (60 * 1000000LL)   // TTS Quest without a key: a 429 wait and a slow synthesis
 
 static bool s_prov_active;             // a request of the session's is in flight
 static bool s_prov_ended, s_prov_failed, s_prov_got;
@@ -656,8 +828,10 @@ size_t stackchan_tts_provider_read(unsigned char *dst, size_t max) {
 int stackchan_tts_provider_state(void) {
     if (!s_prov_active) return 0;
     if (s_prov_ended) return s_prov_failed ? 3 : 2;
-    if (!s_prov_got && esp_timer_get_time() - s_prov_t0 > PROVIDER_GIVE_UP_US) {
-        ESP_LOGW(TAG, "no audio in %d s: giving up on this request", (int)(PROVIDER_GIVE_UP_US / 1000000));
+    char qk[KEY_MAX];
+    int64_t give_up = engine_is_quest() && !nvs_get("tts_q_key", qk, sizeof qk) ? PROVIDER_GIVE_UP_NOKEY_US : PROVIDER_GIVE_UP_US;
+    if (!s_prov_got && esp_timer_get_time() - s_prov_t0 > give_up) {
+        ESP_LOGW(TAG, "no audio in %d s: giving up on this request", (int)(give_up / 1000000));
         drop_request();
         s_prov_ended = s_prov_failed = true;   // the session shows the text instead
         return 3;
