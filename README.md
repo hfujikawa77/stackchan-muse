@@ -56,9 +56,12 @@ python -c "import serial,getpass,time; t=getpass.getpass('token: '); s=serial.Se
 `@sdk_token ok` で再起動する。そのあと Muse アプリ（設定 → デバイス → Developer mode）で `MuseGadget-XXXXXX` をペアリング。
 
 ## 使い方（Stack-chan）
-- 返事の音声: Google Cloud Text-to-Speech で読み上げる（`components/stackchan_tts` + `patches/0002`）
-  - PWR を**長押し**して話しかける → 返事の文章を Google TTS で MP3 にして再生
-  - 失敗・12 秒超過のときは、従来どおり画面のテキストのみ
+- 返事の音声: Google Cloud Text-to-Speech、またはずんだもん（TTS Quest）で読み上げる（`components/stackchan_tts` + `patches/0002`、切り替えは「ずんだもんの声」の節）
+  - PWR を**長押し**して話しかける → 返事の文章を MP3 にして再生
+  - 失敗・待ちすぎ（Google 12 秒、ずんだもんはキーありで 25 秒・なしで 60 秒）のときは、従来どおり画面のテキストのみ
+- 3D アバターの大きさは `tools/make-3d-cores3-patch.py` の `AVATAR_PX`（現在 280。画面の高さ 240 より大きく、少し欠ける）。変えたらパッチ 0006 を作り直す
+- 聞いている間の画面の橙の枠は、上流の進捗リングの表示（このリポジトリの変更ではない）
+- 対象は Stack-chan（CoreS3、ESP32-S3）のみ。M5Stack Core2（ESP32）には焼けない（チップもピン配置も違う。Core2 は別プロジェクトで扱う）
 - `sdkconfig.stackchan` で `CONFIG_MUSE_REALTIME_VOICE=y`（ライブ音声通話、実験的）も有効化済み。PWR の短いタップで開始するが、動作は未確認
 
 ## Google TTS の設定
@@ -125,7 +128,7 @@ Muse からは `stackchan.led`（`r`,`g`,`b`）と `stackchan.servo`（`x`,`y`,`
 
 - 発話中は、音量に合わせて LED が光り、少し見上げて（8°）首が左右に揺れる。終わると元の色・位置に戻る
 - LED は上の層から表示する: 発話（声に合わせてオレンジ）> ナデナデ（ピンク）> 聞いている（青の呼吸）・考え中（黄色の光が回る）> 演出 > 基本色。Muse からは `stackchan.led` の `effect` / `preset` で演出を指定できる
-- 頭を前後になでると（タップは無視）、LED がピンクになり、見上げるか首をかしげ、画面のアバターが跳ねてハートが出る。なで続けると喜びが増す: 3 回で首を小刻みに振る（4 回に 1 回は縦のうなずき。LED はピンクの呼吸）、6 回で首が 360° 回る（LED は虹色）。何もしないと 2 秒で 1 段冷める。手を離して 3 秒で元に戻る。発話中は反応しない
+- 頭を前後になでると（タップは無視）、LED がピンクになり、見上げるか首をかしげ、画面のアバターが跳ねてハートが出る。LED の動きは 1.6 秒（`PET_FX_MS`）ごとに切り替わる: 喜びが 3 回分（`JOY_WAG` 2.5）に届くまでは wave と breath、それ以降は wave → breath → chase → blink の順。なで続けると喜びが増す: 3 回で首を小刻みに振る（4 回に 1 回は縦のうなずき）、6 回で首が 360° 回る（LED は虹色）。何もしないと 2 秒で 1 段冷める。手を離して 3 秒で元に戻る。発話中は反応しない
 - Y は小さいほど見上げる（Y 70〜90 = 水平から最大 20° 上）
 - サーボは公式 StackChan ファームと同じく、ESP32 側のばねモデルを 50Hz で計算し、20ms の移動として送る
 - サーボの電源は PY32 のピン0（VM EN）、LED のデータ線は PY32 のピン13
@@ -157,6 +160,27 @@ python -c "import serial,getpass,time; ss=input('ssid: '); pw=getpass.getpass('p
 
 ### PC に COM ポートが出ない
 データ線のないケーブル、または別の USB ポートで解決することが多い。それでもだめなら RST ボタン長押しでブートローダーに入れる。
+- ポート違いに注意: CoreS3 は Espressif の USB-Serial/JTAG（VID 303A、ここでは COM7）。CP210x の COM（Core2 など別の機器）に書き込まない。ポートを確認してから `flash.ps1 -Port` を使う
+
+### 書き込みが途中で切れる（USB-Serial/JTAG）
+CoreS3 の USB は長い転送の途中で切れることがある（`flash.ps1` の一括書き込みが失敗する）。そのときは app（0x20000）を 512 KB ずつに分け、1 回ごとに esptool を起動して書く。
+- 最後以外は `--after no_reset`、最後だけ `hard_reset`。切れたら同じ塊をやり直す（4 回まで試す）
+- 全体を書いたら `verify_flash 0x20000 muse-gadget.bin` で照合する（`ota_data`（0x1d000）は起動後に書き換わるので、そこだけ不一致になっても正常）
+- 書き込み先: bootloader 0x0、partition table 0x10000、ota_data 0x1d000、app 0x20000
+- ビルド出力（`~/muse-gadget-sdk/esp32/build-muse-m5stack-cores3-stackchan/` の `muse-gadget.bin` など）を `build-out/` にコピーして使う
+
+### ビルドが「イメージが大きすぎる」で失敗する
+app は OTA スロット 4 MB（4,194,304 バイト）に収める必要がある。現在のイメージは約 4,132,864 バイトで余裕は 60 KB ほど。
+- 機能を足して溢れたら、`sdkconfig.stackchan` の削減項目で戻す。すでに無効にしたもの: 使わない LVGL ウィジェット 12 種（ANIMIMG ほか）、LVGL のサンプル・デモ・ログ、`ASSERT_MALLOC` / `ASSERT_NULL` / `CHECK_ARG`、`COMPILER_OPTIMIZATION_ASSERTIONS_SILENT`、`ESP_ERR_TO_NAME_LOOKUP`
+- セグメントが 64 KB 単位に揃うので、コードが少し増えただけで最大 64 KB 増えることがある
+- 日本語フォント（Unifont、約 1.2 MB）が最大の項目。減らすなら対象文字を絞る
+
+### ずんだもんがしゃべらない
+- まず `>tts_engine=google` で Google に戻せる（Google のキーが入っていれば）
+- シリアルログの `quest request … status` の行で、サーバの応答を見る。行が出なければリクエストが終わっていない（前の返事の待ちが長引いている）。`429` はリクエスト過多（待てば再送される）
+- `quest: key valid (fast)` が出ればキーは有効、`NOT valid` なら登録し直す。ポイント切れは毎朝 9:00（日本時間）に戻る
+- PC から見るなら、`https://api.tts.quest/v3/key/points?key=<キー>` でポイントを確認する
+- 日本語をシリアルで試すときは UTF-8 で送る（上の「ずんだもんの声」の注意）
 
 ## 元のファームに戻す
 HermesLLM に戻すときは、PlatformIO で `stackchan-arduino/examples/HermesLLM` を書き込む。
@@ -165,10 +189,10 @@ HermesLLM に戻すときは、PlatformIO で `stackchan-arduino/examples/Hermes
 Muse（エージェント）から任意のテキストをスタックチャンに喋らせる（`components/stackchan_tts/stackchan_say.c` + `patches/0004`）。
 - 引数: `text`（文字列・必須）。1023 バイトを超える分は UTF-8 の文字境界で切り捨て
 - 受け付けた時点で即座に `{"ok":true,"payload":{"queued":true,"bytes":N,"truncated":false}}` を返す（再生完了は待たない）
-- 本体がアイドルになったら Google TTS で合成して再生。返事と同じ経路なので、アバターの speaking 表示・字幕・発話中の LED と首振り（`stackchan_hw`）もそのまま連動する
+- 本体がアイドルになったら、選んである声（Google またはずんだもん）で合成して再生。`voice` の指定（`>sayv=`）は Google の声名なので、ずんだもんのときは無視される（話者は `>tts_quest_speaker=`）。返事と同じ経路なので、アバターの speaking 表示・字幕・発話中の LED と首振り（`stackchan_hw`）もそのまま連動する
 - チャットには投稿しない（履歴に残らない）。再生前に新しい say が来たら置き換え。会話中などで 60 秒以内に始められなければ破棄
 - 再生中に PWR を押すと中断して通常の録音に移る
-- TTS キー未設定なら `tts_not_configured` エラーを返す
+- Google を選んでいて TTS キーが未設定なら `tts_not_configured` エラーを返す（ずんだもんはキーなしでも動く）
 
 ## なでなで発話（頭を 2 回タップ。#12）
 頭を軽く 2 回タップすると、スタックチャンが Muse に「何か話して」と頼み、返ってきた話題を喋る。話題リスト・先読み・差し込み（ニュース・天気・日付・近くのトリビアやグルメなど、公開してよいもの）は**すべて Muse 側**。本体は合図を送って返事を喋るだけ。
@@ -176,7 +200,7 @@ Muse（エージェント）から任意のテキストをスタックチャン�
 - 合図: 文頭に目印 `「なでなで」`（`STACKCHAN_TAP_MARKER`）を付けた次のテキストをチャットに送る。Muse はこの目印で発話用ターンと判別し、先読みしたネタから 1〜2 文・80 文字くらいの口語で返す
   > 「なでなで」頭を2回タップされたよ。先読みしてある話題から1つ選んで、そのまま声に出して話せる自然な口語で、1〜2文・80文字くらいで話して。
   - 目印や文面を変えるときは `stackchan_say.c`（`stackchan_tap_talk`）と Muse 側の指示を揃える。チャット履歴にはユーザーの発言として残る
-- 返事: 普段の会話と同じ経路で、Google TTS で喋り、字幕・アバター・LED・首振りも連動（`patches/0007`。`stackchan.say` と同じく音声タスクが空いたときに始まる。再生中に PWR を押すと中断）
+- 返事: 普段の会話と同じ経路で、選んである声で喋り、字幕・アバター・LED・首振りも連動（`patches/0007`。`stackchan.say` と同じく音声タスクが空いたときに始まる。再生中に PWR を押すと中断）
 - 喋る範囲: 返事に 「」 があれば、喋るのは 「」 の中身だけ（前置きなどの地の文は喋らない。複数あれば順につなぐ）。 「」 がない返事は全文を喋る。字幕には返事の全文を出す（`stackchan_quoted_speech`。なでなで発話の返事にだけ使い、普段の会話の返事は変えない）
 - 二重発話の防止（発話経路は「返事の発話」の 1 本）:
   - 1 回の 2 回タップにつき、喋る返事メッセージは 1 つだけ。1 つ喋り始めたら、同じターンの他のメッセージは字幕だけで喋らない。「」 のない返事は、「」 のあるメッセージが続くかもしれないので 2 秒待ち、「」 のあるメッセージが同じターンにあれば、ないほう（地の文）は喋らない
