@@ -7,8 +7,8 @@ Stack-chan (M5Stack CoreS3) を Muse ガジェットとして動かすための�
 ## 構成
 - `avatar/muse_pixel.c` ... ｽﾀｯｸﾁｬﾝ風アバターのレンダラ（SDK の `components/muse/avatar/` へコピー。上流側では gitignore 対象）
 - `components/stackchan_hw/` ... サーボ・LED・頭タッチのドライバ（ESP-IDF コンポーネント）
-- `components/stackchan_tts/` ... Google Cloud TTS による読み上げ
-- `patches/` ... SDK への最小パッチ（`0001` 追加 sdkconfig、`0002` Google TTS を SDK 公式の `muse_tts` プロバイダに載せる、`0003` サーボ・LED のコマンド、`0004` `stackchan.say`、`0005` say の声指定、`0006` CoreS3 の 3D アバターとハート・波の演出、`0007` なでなで発話の ask ターン）。SDK を上げてパッチが当たらなくなったら `tools/make-*-patch.py` で作り直す。古いビルドの sdkconfig が新しい SDK と矛盾したら、`build-muse-m5stack-cores3-stackchan/sdkconfig` を消して作り直す
+- `components/stackchan_tts/` ... Google Cloud TTS、または TTS Quest（VOICEVOX、ずんだもん）による読み上げ
+- `patches/` ... SDK への最小パッチ（`0001` 追加 sdkconfig、`0002` Google TTS を SDK 公式の `muse_tts` プロバイダに載せる、`0003` サーボ・LED のコマンド、`0004` `stackchan.say`、`0005` say の声指定、`0006` CoreS3 の 3D アバターとハート・波の演出、`0007` なでなで発話の ask ターン、`0008` 設定の Sound に声の切り替え（ずんだもん／Google））。SDK を上げてパッチが当たらなくなったら `tools/make-*-patch.py` で作り直す。古いビルドの sdkconfig が新しい SDK と矛盾したら、`build-muse-m5stack-cores3-stackchan/sdkconfig` を消して作り直す
 - `sdkconfig.stackchan` ... CoreS3 向けの追加 sdkconfig
 - `tools/apply.sh` / `tools/build.sh` ... 反映とビルド（WSL）。`apply.sh` は SDK のクローンを `SDK_REF`（既定 `stackchan/base`）へ強制的に合わせてからパッチを当てる。SDK に直接加えた変更は消える
 - `tools/flash.ps1` ... ビルド → 書き込みを1コマンドで行う（Windows）
@@ -69,6 +69,35 @@ python -c "import serial,getpass,time; k=getpass.getpass('tts key: '); s=serial.
 `@tts_key ok` で保存済み（再起動不要）。声は `>tts_voice=ja-JP-Neural2-C` のように変更できる（既定 `ja-JP-Neural2-B`）。キーの消去は `>tts_key=`。
 
 遅延対策として、Google への接続を保持し、PWR 押下時に直近 5 秒以内に使っていなければ先に接続を温める（prewarm）。最初のチャンクは短く切って再生を早める。チャンクごとの Wi-Fi RSSI がログに出る。
+
+## ずんだもんの声（TTS Quest / VOICEVOX）
+Google の代わりに、TTS Quest（https://tts.quest/ 、VOICEVOX の Web API）で読み上げられる。既定の話者は 3（ずんだもん ノーマル）。
+
+**切り替え**（次の返事から効く。設定は本体の NVS に保存され、Google 側のキーは消えない）
+- 設定画面: Settings → Sound の `Zundamon voice` スイッチ（オン: ずんだもん、オフ: Google。`patches/0008`）
+- シリアル: `>tts_engine=quest`（ずんだもん）／ `>tts_engine=google`（Google に戻す。空でも google）
+
+**API キー（任意だが、あったほうが速い）**
+- キーなし: 使えるが、リクエスト間隔の制限（約 10〜14 秒）があり、最初の音声まで 30 秒前後かかる。
+- キーあり: 最初の音声まで 2〜3 秒。1 文字 1 ポイントで、毎日 9:00（日本時間）にリセット。
+- 取得方法: https://su-shiki.com/api/ の案内に従い、そこにあるキー登録用の Google フォーム（VOICEVOX の利用規約に同意して申し込む）でキーを登録する。登録後、キーの有効性は `https://api.tts.quest/v3/key/points?key=<キー>` で確認できる（`isApiKeyValid` が true なら有効）。
+- 注意: フォーム登録後に表示される「回答を編集」の URL は**公開しない**（キーを上書きできてしまう）。キー自体も、リポジトリ・ビルド・チャットに入れない。
+
+キーはシリアルから NVS に保存する（PC 側で入力するので画面に出ない）:
+```powershell
+$k = Read-Host -AsSecureString "tts quest key"; $k = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($k))
+$s = New-Object System.IO.Ports.SerialPort COM7,115200; $s.Encoding = [System.Text.Encoding]::UTF8; $s.Open()
+$s.WriteLine(">tts_quest_key=$k"); Start-Sleep 2; $s.ReadExisting(); $s.Close()
+```
+`@tts_quest_key ok` で保存済み。消去は `>tts_quest_key=`。**日本語をシリアルで送るときは `$s.Encoding = UTF8` が必須**（PowerShell の既定は ASCII で、日本語が `?` になる）。
+
+**話者の変更**: `>tts_quest_speaker=N`（既定 3）。ずんだもんの主な ID は 1 あまあま、3 ノーマル、7 ツンツン、22 ささやき、38 ヒソヒソ、75 ヘロヘロ、76 なみだめ。
+
+**仕組みと注意**
+- 返事を文ごとに分けて送り、できた順（`0.mp3`、`1.mp3`…）に再生する。続けて送ると 2 文目がサーバ側で遅れることがある。
+- 429（リクエスト過多）のときは、サーバが返す `retryAfter` 秒だけ待って再送する。
+- 合成が始まらないと、キーありで 25 秒、キーなしで 60 秒で諦め、画面のテキストのみになる。
+- **クレジット表記が必要**: 音声を公開・配信するときは「VOICEVOX:ずんだもん」と表記する（VOICEVOX と TTS Quest の利用規約に従うこと）。
 
 ## サーボ・LED
 Muse からは `stackchan.led`（`r`,`g`,`b`）と `stackchan.servo`（`x`,`y`,`ms`。x/y を省くと正面）で動かす。

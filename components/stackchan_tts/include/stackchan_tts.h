@@ -1,4 +1,5 @@
-// Google Cloud Text-to-Speech for Muse replies (MP3 out, fetched on its own task).
+// Text-to-speech for Muse replies (MP3 out, fetched on its own task): Google Cloud TTS, or TTS Quest's
+// VOICEVOX (Zundamon, credit "VOICEVOX:ずんだもん"), chosen by stackchan_tts_set_engine_quest().
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
