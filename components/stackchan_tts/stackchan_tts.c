@@ -556,7 +556,7 @@ static int quest_pieces(const char *base, uint32_t gen) {
             int count = 0;
             bool done = false, failed = false;
             if (quest_status(base, &count, &done, &failed)) {
-                if (failed) { ESP_LOGW(TAG, "quest: the synthesis failed"); return played ? 1 : 0; }
+                if (failed) { ESP_LOGW(TAG, "quest: the synthesis failed: %.200s", s_r.buf ? (char *)s_r.buf : ""); return played ? 1 : 0; }
                 if (done && i >= count) return played ? 1 : 0;   // that was the last file
             }
             if (s_gen != gen) return -1;
